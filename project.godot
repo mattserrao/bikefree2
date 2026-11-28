@@ -1,0 +1,40 @@
+; Engine configuration file.
+; Pinned to Godot 4.7.2-stable. See README.md and PLAN.md before changing engine or plugin versions.
+
+config_version=5
+
+[application]
+
+config/name="bikefree2"
+config/description="Free indoor cycling on real-world maps. Godot 4 on Metal, for Apple Silicon Macs."
+config/version="0.1.0"
+run/main_scene="res://scenes/spike/ble_spike.tscn"
+config/features=PackedStringArray("4.7", "Forward Plus")
+; 60 fps is the hard target (PLAN.md). Capping here also keeps a fanless MacBook Air cooler.
+run/max_fps=60
+config/icon="res://icon.svg"
+
+[autoload]
+
+FrameBudget="*res://src/perf/frame_budget.gd"
+
+[display]
+
+window/size/viewport_width=1440
+window/size/viewport_height=900
+
+[editor_plugins]
+
+enabled=PackedStringArray()
+
+[rendering]
+
+; Metal on macOS (Godot's default there since 4.4; pinned so it can't drift).
+rendering_device/driver.macos="metal"
+; MetalFX temporal upscaling is switched on at runtime by src/perf/frame_budget.gd,
+; only when the Metal driver is active (it is unavailable elsewhere).
+anti_aliasing/quality/msaa_3d=0
+; Both texture formats are required for the macOS universal export (the official template ships only a
+; universal binary). Apple Silicon reads ASTC; S3TC/BPTC covers the Intel half.
+textures/vram_compression/import_etc2_astc=true
+textures/vram_compression/import_s3tc_bptc=true
