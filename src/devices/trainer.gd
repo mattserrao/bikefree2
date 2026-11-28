@@ -6,13 +6,18 @@ extends Node
 ## and speed; Cycling Power as a cadence fallback; control point writes serialised (FTMS says to
 ## wait for each indication before the next op); ERG and SIM; reconnect with back-off.
 ##
+## The Bluetooth manager lives in a BleHub (one per app, shared with the strap and the handlebars).
 ## GDBLE is optional at parse time: its classes are looked up through ClassDB, so the project still
 ## opens (and the tests still run) before tools/install_addons.sh has been run.
+##
+## The session drives it through is_live(), is_busy(), is_reconnecting(), data, last_data_ms,
+## set_erg_watts() and set_grade() (DemoTrainer has the same shape).
 
 signal status_changed(state: String)
 signal device_found(info: Dictionary)
 signal data_changed(data: Dictionary)
 signal log_line(text: String, level: String)
+signal reconnected
 
 const RECONNECT_DELAYS := [1.0, 2.0, 4.0, 8.0, 15.0, 30.0]
 const RESPONSE_TIMEOUT_S := 3.0
@@ -23,8 +28,10 @@ var state := "off"            # off, initialising, ready, scanning, connecting, 
 var data := {}                # speed_kph, cadence_rpm, power_w, ... (latest values)
 var has_control := false
 var device_name := ""
+var last_data_ms := -INF      ## Time.get_ticks_msec() of the last Indoor Bike Data
+var demo := false
 
-var _manager                  # GDBLE BluetoothManager (untyped: it may not be installed)
+var hub: BleHub
 var _device                   # GDBLE BleDevice
 var _address := ""
 var _svc := Ftms.uuid16(Ftms.FTMS_SERVICE)
@@ -46,41 +53,39 @@ static func ble_available() -> bool:
 	return ClassDB.class_exists("BluetoothManager")
 
 
-## Create the Bluetooth manager and initialise the adapter. Scanning starts once it is ready.
-func start_ble() -> bool:
-	if not ble_available():
-		_log("GDBLE isn't installed. Run tools/install_addons.sh, then reopen the project.", "error")
-		return false
-	if _manager != null:
+## Use this hub's Bluetooth manager (started here if it isn't yet). Its scan results come back as
+## device_found, likely trainers flagged.
+func start_ble(p_hub: BleHub = null) -> bool:
+	if hub == null:
+		hub = p_hub if p_hub != null else BleHub.new()
+		if hub.get_parent() == null:
+			add_child(hub)
+		hub.device_found.connect(func(info: Dictionary) -> void: device_found.emit(info))
+		hub.log_line.connect(_log)
+		hub.state_changed.connect(_on_hub_state)
+	if hub.state == "ready":
+		_set_state("ready")
 		return true
-	_manager = ClassDB.instantiate("BluetoothManager")
-	add_child(_manager)
-	Signal(_manager, "adapter_initialized").connect(_on_adapter_initialized)
-	Signal(_manager, "device_discovered").connect(_on_device_discovered)
-	Signal(_manager, "device_updated").connect(_on_device_discovered)
-	Signal(_manager, "error_occurred").connect(func(msg: String) -> void: _log("Bluetooth: " + msg, "warn"))
-	_set_state("initialising")
-	_manager.initialize()
-	return true
+	return hub.start()
 
 
 func scan(seconds := 10.0) -> void:
-	if _manager == null or not _manager.is_initialized():
+	if hub == null or hub.state != "ready" and hub.state != "scanning":
 		_log("Bluetooth isn't ready yet.", "warn")
 		return
 	_set_state("scanning")
-	_manager.start_scan(seconds)
+	hub.scan(seconds)
 
 
 ## Connect to a trainer found by the scan.
 func connect_to(address: String) -> void:
-	if _manager == null:
+	if hub == null or hub.manager == null:
 		return
-	_manager.stop_scan()
+	hub.stop_scan()
 	_gen += 1
 	_user_disconnect = false
 	_address = address
-	_device = _manager.get_or_create_device(address)
+	_device = hub.device(address)
 	if _device == null:
 		_log("Couldn't open %s." % address, "error")
 		return
@@ -107,6 +112,28 @@ func set_erg_watts(watts: float) -> void:
 func set_grade(grade_pct: float, wind_mps := 0.0, crr := 0.004, cw := 0.51) -> void:
 	_take_control_if_needed()
 	_enqueue(Ftms.encode_sim_params(grade_pct, wind_mps, crr, cw))
+
+
+## Connected, and ready for data and targets.
+func is_live() -> bool:
+	return state == "connected" and _device_connected()
+
+
+## A control point write is waiting for its indication.
+func is_busy() -> bool:
+	return _awaiting_op >= 0
+
+
+func is_reconnecting() -> bool:
+	return state == "reconnecting"
+
+
+func poll_demo() -> void:
+	pass
+
+
+func address() -> String:
+	return _address
 
 
 func _process(delta: float) -> void:
@@ -171,8 +198,11 @@ func _on_services_discovered(services: Array) -> void:
 	_device.subscribe_characteristic(_svc, _cp)   # indications
 	if has_cps:
 		_device.subscribe_characteristic(_cps, _cp_meas)
+	var was_reconnecting := state == "reconnecting"
 	_set_state("connected")
 	_log("Connected to %s" % device_name, "ok")
+	if was_reconnecting:
+		reconnected.emit()
 
 
 func _on_connection_failed(error: String) -> void:
@@ -225,6 +255,7 @@ func _on_notified(char_uuid: String, bytes: PackedByteArray) -> void:
 		if d.has("cadence_rpm"):
 			_ftms_has_cadence = true
 		data.merge(d, true)
+		last_data_ms = Time.get_ticks_msec()
 		data_changed.emit(data)
 	elif uuid == _cp:
 		_on_control_response(bytes)
@@ -306,25 +337,12 @@ func _device_connected() -> bool:
 	return _device != null and _device.is_connected()
 
 
-# --- manager events -----------------------------------------------------------------------------
+# --- hub events ---------------------------------------------------------------------------------
 
-func _on_adapter_initialized(success: bool, error: String) -> void:
-	if not success:
-		_set_state("off")
-		_log("Bluetooth adapter: " + error, "error")
-		return
-	_set_state("ready")
-	_log("Bluetooth ready", "ok")
-	scan()
-
-
-func _on_device_discovered(info: Dictionary) -> void:
-	var dev_name := String(info.get("name", ""))
-	if dev_name == "":
-		return
-	info = info.duplicate()
-	info["likely_trainer"] = TRAINER_NAMES.any(func(t: String) -> bool: return dev_name.containsn(t))
-	device_found.emit(info)
+## Until a trainer is connected, the trainer's state follows the hub's (off, initialising, ready, scanning).
+func _on_hub_state(hub_state: String) -> void:
+	if state in ["off", "initialising", "ready", "scanning"]:
+		_set_state(hub_state)
 
 
 func _set_state(s: String) -> void:

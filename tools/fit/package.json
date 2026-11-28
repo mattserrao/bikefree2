@@ -1,0 +1,7 @@
+{
+  "name": "bikefree2-fit-check",
+  "private": true,
+  "type": "module",
+  "description": "Reads a .fit file with Garmin's FIT SDK (tools/check_fit.mjs).",
+  "dependencies": { "@garmin/fitsdk": "21.222.0" }
+}
