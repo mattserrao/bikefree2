@@ -1,0 +1,31 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  godot:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: 4.7.2-stable
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download Godot ${{ env.GODOT_VERSION }}
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q godot.zip
+          echo "GODOT=$PWD/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Import project
+        run: $GODOT --headless --path . --import
+
+      - name: Unit tests
+        run: $GODOT --headless --path . --script res://tests/run_tests.gd
+
+      - name: Pinned plugins load
+        run: |
+          tools/install_addons.sh
+          $GODOT --headless --path . --import
+          $GODOT --headless --path . --script res://tests/smoke_plugins.gd

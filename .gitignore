@@ -1,0 +1,20 @@
+# Godot 4
+.godot/
+*.translation
+*.tmp
+/android/
+
+# Export output
+/build/
+
+# Plugins are installed at pinned versions by tools/install_addons.sh (they ship native
+# binaries), so they are not committed yet. Our own editor plugins would go in addons/bf_*.
+/addons/*
+!/addons/README.md
+!/addons/bf_*/
+
+# Map build caches (as in bikefree: tools/.cache/)
+/tools/.cache/
+
+# macOS
+.DS_Store
