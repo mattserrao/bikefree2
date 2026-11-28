@@ -43,7 +43,7 @@ Bluetooth permission. Export the app instead (next section) — that is the real
 
 1. In Godot: **Editor → Manage Export Templates → Download and Install** (4.7.2).
 2. **Project → Export → macOS → Export Project**, save to `build/bikefree2.zip`, and unzip it.
-   The preset is ad-hoc signed and adds the Bluetooth permission text to Info.plist.
+   The preset builds a universal app, ad-hoc signed, with the Bluetooth permission text in Info.plist.
 3. Move `bikefree2.app` to Applications (not Downloads), then open it. The first time, macOS may
    block it: open **System Settings → Privacy & Security** and choose **Open Anyway**.
 4. Allow Bluetooth when asked.

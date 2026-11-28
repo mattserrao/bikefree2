@@ -52,10 +52,11 @@ Data: OpenStreetMap and Overture buildings (ODbL), AWS Terrain Tiles, USGS NAIP,
 Each step ends with something you can ride, and its gate includes the frame budget.
 
 ### 0 — Repo set-up ✅ *(branch `setup-godot-skeleton`)*
-- [x] Godot 4.7.2 project: Metal driver, 60 fps cap, MetalFX upscaling, ASTC textures for arm64
+- [x] Godot 4.7.2 project: Metal driver, 60 fps cap, MetalFX upscaling, ASTC + S3TC/BPTC textures
 - [x] Git LFS rules for terrain, model, texture and audio files
 - [x] Pinned plugin installer (`tools/install_addons.sh`); all four load on 4.7.2
-- [x] macOS export preset: arm64, ad-hoc signing, `NSBluetoothAlwaysUsageDescription` in Info.plist
+- [x] macOS export preset: universal binary (the official template has no arm64-only one), ad-hoc signing,
+      `NSBluetoothAlwaysUsageDescription` in Info.plist
 - [x] Headless tests and CI
 
 ### 1 — Bluetooth spike *(in progress)*
@@ -63,8 +64,11 @@ Each step ends with something you can ride, and its gate includes the frame budg
 - [x] Trainer over GDBLE (`src/devices/trainer.gd`): scan, connect, Indoor Bike Data, Cycling Power
       cadence fallback, control point writes one at a time, ERG and SIM, reconnect back-off
 - [x] Spike scene: live power, cadence, speed; ERG slider; SIM grade
-- [ ] On the M4 Air: the exported app asks for Bluetooth, finds the KICKR CORE 2, shows power, holds ERG
-- [ ] Does Play from the editor get Bluetooth? (decides whether daily testing needs an export)
+- [x] On the M4 Air (28 Nov): the exported app starts Bluetooth, scans, finds the KICKR CORE 2 (marked ★),
+      connects, and receives Indoor Bike Data (0 W / 0 rpm / 0 km/h at rest)
+- [ ] Power and cadence while pedalling; ERG holds a target; SIM changes resistance
+- [ ] Play from the editor: Godot.app 4.7.2's Info.plist has no `NSBluetoothAlwaysUsageDescription`, so
+      expect the editor to be refused Bluetooth; test it, and if so, daily testing uses an export
 - [ ] Zwift Ride handlebars and an HR strap connected at the same time as the trainer; no lag
       through GDBLE's single notification pump per device
 - **Gate:** a 20-minute ERG session on the exported app with no dropouts.
