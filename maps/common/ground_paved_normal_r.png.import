@@ -2,9 +2,9 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://dwmer0sgkoki7"
-path.s3tc="res://.godot/imported/ground_albedo_h.png-fcfe2622b34d974b978861c0927fb538.s3tc.ctex"
-path.etc2="res://.godot/imported/ground_albedo_h.png-fcfe2622b34d974b978861c0927fb538.etc2.ctex"
+uid="uid://dp5onueslius5"
+path.bptc="res://.godot/imported/ground_paved_normal_r.png-121a29600fedededcda41e9a78977dd4.bptc.ctex"
+path.astc="res://.godot/imported/ground_paved_normal_r.png-121a29600fedededcda41e9a78977dd4.astc.ctex"
 metadata={
 "imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
@@ -12,13 +12,13 @@ metadata={
 
 [deps]
 
-source_file="res://maps/common/ground_albedo_h.png"
-dest_files=["res://.godot/imported/ground_albedo_h.png-fcfe2622b34d974b978861c0927fb538.s3tc.ctex", "res://.godot/imported/ground_albedo_h.png-fcfe2622b34d974b978861c0927fb538.etc2.ctex"]
+source_file="res://maps/common/ground_paved_normal_r.png"
+dest_files=["res://.godot/imported/ground_paved_normal_r.png-121a29600fedededcda41e9a78977dd4.bptc.ctex", "res://.godot/imported/ground_paved_normal_r.png-121a29600fedededcda41e9a78977dd4.astc.ctex"]
 
 [params]
 
 compress/mode=2
-compress/high_quality=false
+compress/high_quality=true
 compress/lossy_quality=0.7
 compress/uastc_level=0
 compress/rdo_quality_loss=0.0

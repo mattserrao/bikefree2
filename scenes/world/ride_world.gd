@@ -1,11 +1,13 @@
 class_name RideWorld
 extends Node3D
-## The 3D world of a ride on a map: the ground (Terrain3D, NAIP colour), the roads (baked from
-## Godot Road Generator), the sky and sun (Sky3D), the rider and the chase camera.
+## The 3D world of a ride on a map: the ground (Terrain3D: NAIP colour over photo-scanned ground
+## textures chosen by land cover), the roads (baked from Godot Road Generator), buildings (OSM), trees
+## (three distances), the sky and sun (Sky3D), the rider and the chase camera.
 ##
 ## Built in code from maps/<id>/ (tools/build_map.py → tools/import_map.gd). Frame budget: the
-## terrain clipmap is a few draw calls, the roads one per visible 512 m tile (no shadows), the
-## sky one; shadows only near the rider.
+## terrain clipmap is a few draw calls; roads one per visible 512 m tile, buildings two per visible
+## 256 m tile (shadows only near), trees about a dozen near plus one per visible far tile; shadows
+## only within 80 m of the rider.
 
 ## The chase camera (bikefree's "close" camera, js/world/pose.js): metres back, up, look-ahead.
 const CAM_BACK := 3.3
@@ -23,6 +25,7 @@ var terrain: Node3D
 var sky: Node
 var camera: Camera3D
 var rider: Node3D
+var trees: TreeField
 var _wheels: Array[Node3D] = []
 var _cam_pos := Vector3.ZERO
 var _cam_look := Vector3.ZERO
@@ -43,6 +46,8 @@ func load_map(id: String) -> bool:
 	if not _make_terrain(dir):
 		return false
 	_make_roads(dir)
+	_make_buildings(dir)
+	_make_trees(dir)
 	_make_rider()
 	return true
 
@@ -106,15 +111,20 @@ func _make_terrain(dir: String) -> bool:
 	mat.set("auto_shader_enabled", false)
 	mat.set("macro_variation_enabled", false)
 	terrain.set("material", mat)
+	# the ground textures, in the control map's order (tools/dress_map.py GROUND)
 	var assets = ClassDB.instantiate("Terrain3DAssets")
-	var ground = ClassDB.instantiate("Terrain3DTextureAsset")
-	ground.set("name", "ground")
-	ground.set("albedo_texture", load("res://maps/common/ground_albedo_h.png"))
-	ground.set("normal_texture", load("res://maps/common/ground_normal_r.png"))
-	ground.set("uv_scale", 0.25)
-	ground.set("normal_depth", 0.6)
-	ground.set("detiling_rotation", 0.3)
-	assets.set_texture_asset(0, ground)
+	var scales := {grass = 0.2, forest = 0.16, soil = 0.16, gravel = 0.25, paved = 0.25}
+	var names: Array = world.get("ground", ["grass"])
+	for i in names.size():
+		var ground = ClassDB.instantiate("Terrain3DTextureAsset")
+		ground.set("name", names[i])
+		ground.set("albedo_texture", load("res://maps/common/ground_%s_albedo_h.png" % names[i]))
+		ground.set("normal_texture", load("res://maps/common/ground_%s_normal_r.png" % names[i]))
+		ground.set("uv_scale", scales.get(names[i], 0.2))
+		ground.set("normal_depth", 0.8)
+		ground.set("detiling_rotation", 0.35)
+		ground.set("detiling_shift", 0.25)
+		assets.set_texture_asset(i, ground)
 	terrain.set("assets", assets)
 	add_child(terrain)
 	terrain.set("data_directory", dir + "/terrain")
@@ -123,31 +133,58 @@ func _make_terrain(dir: String) -> bool:
 
 
 func _make_roads(dir: String) -> void:
-	var roads: MapRoads = load(dir + "/roads.res")
+	var roads: MapTiles = load(dir + "/roads.res")
 	if roads == null:
 		return
 	var mat := ShaderMaterial.new()
 	mat.shader = load("res://scenes/world/road.gdshader")
 	mat.set_shader_parameter("atlas", load("res://addons/road-generator/resources/road_texture.png"))
-	var grain := NoiseTexture2D.new()
-	grain.seamless = true
-	grain.width = 512
-	grain.height = 512
-	grain.generate_mipmaps = true
-	var noise := FastNoiseLite.new()
-	noise.frequency = 0.03
-	noise.fractal_octaves = 4
-	grain.noise = noise
-	mat.set_shader_parameter("grain", grain)
+	mat.set_shader_parameter("asphalt", load("res://maps/common/asphalt_albedo.png"))
+	mat.set_shader_parameter("asphalt_normal", load("res://maps/common/asphalt_normal_r.png"))
+	_add_tiles("Roads", roads, mat, false)
+
+
+func _add_tiles(node_name: String, tiles: MapTiles, mat: Material, shadows: bool, range_end := 0.0) -> void:
 	var holder := Node3D.new()
-	holder.name = "Roads"
+	holder.name = node_name
 	add_child(holder)
-	for m in roads.meshes:
+	for m in tiles.meshes:
 		var mi := MeshInstance3D.new()
 		mi.mesh = m
 		mi.material_override = mat
-		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadows else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.visibility_range_end = range_end
 		holder.add_child(mi)
+
+
+func _make_buildings(dir: String) -> void:
+	var walls: MapTiles = load(dir + "/walls.res") if ResourceLoader.exists(dir + "/walls.res") else null
+	var roofs: MapTiles = load(dir + "/roofs.res") if ResourceLoader.exists(dir + "/roofs.res") else null
+	if walls == null or roofs == null:
+		return
+	var wm := ShaderMaterial.new()
+	wm.shader = load("res://scenes/world/building_wall.gdshader")
+	for k in ["siding", "brick"]:
+		wm.set_shader_parameter(k, load("res://maps/common/%s_albedo.png" % k))
+		wm.set_shader_parameter(k + "_normal", load("res://maps/common/%s_normal_r.png" % k))
+	var rm := ShaderMaterial.new()
+	rm.shader = load("res://scenes/world/building_roof.gdshader")
+	rm.set_shader_parameter("shingles", load("res://maps/common/roof_albedo.png"))
+	rm.set_shader_parameter("shingles_normal", load("res://maps/common/roof_normal_r.png"))
+	_add_tiles("Walls", walls, wm, true, 2500.0)
+	_add_tiles("Roofs", roofs, rm, true, 2500.0)
+
+
+func _make_trees(dir: String) -> void:
+	if not ResourceLoader.exists(dir + "/trees.res"):
+		return
+	var sp: Array[TreeSpecies] = []
+	for id in world.get("species", []):
+		sp.append(load("res://maps/common/trees/%s.res" % id))
+	trees = TreeField.new()
+	trees.name = "Trees"
+	add_child(trees)
+	trees.setup(load(dir + "/trees.res"), sp)
 
 
 ## A stand-in rider and bike (step 6 brings the MPFB 2 rider): a few primitives.
@@ -254,6 +291,8 @@ func update_ride(route: RideRoute, pos_m: float, speed_mps: float, delta: float)
 		_cam_look = _cam_look.lerp(look, k)
 	camera.global_position = _cam_pos
 	camera.look_at(_cam_look, Vector3.UP)
+	if trees != null:
+		trees.follow(_cam_pos)
 
 
 ## The map's attribution line, for the screen.

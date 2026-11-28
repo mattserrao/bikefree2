@@ -8,7 +8,8 @@ workouts, FIT export) and replaces its hand-built three.js world with open-sourc
 Terrain3D, Godot Road Generator, Sky3D, OSM2World and more. The target is realistic graphics at a
 steady **60 fps on a MacBook Air M4**. See [PLAN.md](PLAN.md).
 
-**Status:** build steps 2 and 3 — the ride core and the first real map (Howlett Hill, Camillus NY).
+**Status:** build steps 2–4 — the ride core and the first real map (Howlett Hill, Camillus NY), dressed
+with land-cover ground textures, 289k trees and 4,647 buildings.
 You can ride routes and workouts with a smart trainer, or with the demo trainer without a bike,
 and export .fit files. See PLAN.md for what's done and what's measured.
 
@@ -61,9 +62,13 @@ A map is an area round one ride, built from open data and committed (Terrain3D r
 roads go through Git LFS). `maps/cny-howlett/map.json` says what to build; then:
 
 ```sh
-python3 tools/build_map.py --map cny-howlett        # heights, NAIP imagery, roads (needs numpy, Pillow)
-godot --headless --path . --script res://tools/import_map.gd -- cny-howlett   # → Terrain3D + roads.res
+python3 tools/make_materials.py                     # once: ambientCG textures → maps/common/
+xvfb-run -s "-screen 0 1280x800x24" godot --path . --script res://tools/make_trees.gd   # once: trees + impostors
+python3 tools/build_map.py --map cny-howlett        # heights, imagery, land cover, roads, buildings, trees
+godot --headless --path . --script res://tools/import_map.gd -- cny-howlett   # → Terrain3D, roads, buildings, trees
 ```
+
+`build_map.py` needs numpy, Pillow and rasterio (`pip install numpy pillow rasterio`).
 
 `import_map.gd` needs Terrain3D's library for the machine (x86_64 Linux or the Mac; there is no
 Linux arm64 build). To look at a map without the Mac, render views along its route (software Vulkan
@@ -73,8 +78,9 @@ under Xvfb; it also prints draw calls and triangles):
 xvfb-run -s "-screen 0 1440x900x24" godot --path . --script res://tools/preview_world.gd -- cny-howlett 300 2600 --out /tmp/previews
 ```
 
-Sources: OpenStreetMap (© OpenStreetMap contributors, ODbL) by way of bikefree's ride graph, AWS
-Terrain Tiles (USGS 3DEP), USDA NAIP imagery (USGS The National Map). The attribution shows on the menu.
+Sources: OpenStreetMap (© OpenStreetMap contributors, ODbL): roads by way of bikefree's ride graph, and
+building footprints; AWS Terrain Tiles (USGS 3DEP); USDA NAIP imagery (USGS The National Map); ESA
+WorldCover 2021 (CC BY 4.0); ambientCG materials (CC0). The attribution shows on the menu.
 
 ## Tests
 
@@ -115,6 +121,7 @@ Built with [Godot](https://godotengine.org) (MIT), [GDBLE](https://github.com/Fa
 [Godot Road Generator](https://github.com/TheDuckCow/godot-road-generator) (MIT) and
 [Sky3D](https://github.com/TokisanGames/Sky3D) (MIT). Device protocol code is ported from bikefree;
 Zwift Ride protocol details come from [BikeControl](https://github.com/jonasbark/swiftcontrol) (MIT).
-Map data: © OpenStreetMap contributors (ODbL); AWS Terrain Tiles (USGS 3DEP); USDA NAIP imagery.
+Map data: © OpenStreetMap contributors (ODbL); AWS Terrain Tiles (USGS 3DEP); USDA NAIP imagery;
+ESA WorldCover 2021 (© ESA WorldCover project, CC BY 4.0). Materials: [ambientCG](https://ambientcg.com) (CC0).
 .fit files are checked with Garmin's [FIT SDK](https://developer.garmin.com/fit/) (in tools only).
 Not affiliated with Zwift or Wahoo.
