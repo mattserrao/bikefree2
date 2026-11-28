@@ -7,8 +7,10 @@
 Reads maps/<id>/map.json ({graph, preset, marginM, spacingM, ...}) and writes maps/<id>/build/:
   height.f32   the ground's heights in metres, float32, row by row from the north-west corner, levelled to
                each road's ride height under the road and blended back to the ground FALLOFF_M beyond it
-  holes.u8     1 where the ground is cut away under a road (Terrain3D control-map holes), else 0
-  color.jpg    NAIP aerial imagery over the same grid (USDA / USGS, public domain)
+  control.u32  Terrain3D's control map (ground texture ids and blend from ESA WorldCover, holes under roads)
+  color.png    the colour map: NAIP aerial imagery over the same grid (USDA / USGS, public domain), lifted
+               under the ground textures' detail and shaded under forest (naip.jpg: as downloaded)
+  trees.f32    one tree per row: x, y, z, height, yaw, species (tools/dress_map.py)
   area.json    the grid (origin, spacing, size) and the roads in the area, in the map's frame
 
 Sources: AWS Terrain Tiles (terrarium, USGS 3DEP in the US) at z14, the zoom bikefree's graph heights were
@@ -22,14 +24,17 @@ an equirectangular projection with KX = 111320·cos(lat0) and KY = 110540 m per 
 import argparse, io, json, math, os, sys, time, urllib.request
 import numpy as np
 from PIL import Image
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import dress_map
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = os.path.join(ROOT, 'tools', '.cache')
 DEM_Z = 14
 DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'
 NAIP_URL = ('https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImagery/ImageServer/exportImage'
-            '?bbox={w},{s},{e},{n}&bboxSR=4326&imageSR=4326&size={W},{H}&format=jpg&compressionQuality=90'
+            '?bbox={w},{s},{e},{n}&bboxSR=3857&imageSR=3857&size={W},{H}&format=jpg&compressionQuality=90'
             '&interpolation=RSP_BilinearInterpolation&f=image')
+NAIP_GROUND_M = 1.0   ## the imagery is fetched at about this ground resolution, then sampled onto the grid
 NAIP_MAX = 4000
 KY = 110540.0
 SHOULDER_M = 0.75   ## levelled beyond the road's edge on each side
@@ -133,22 +138,43 @@ def dem_grid(lats, lons):
 
 
 # ------------------------------------------------------------------ imagery
-def naip(w, s, e, n, W, H, cache_key):
-    """NAIP over a lat/lon box as a W × H RGB array (tiled under the service's 4000 px limit)."""
-    out = np.zeros((H, W, 3), dtype=np.uint8)
+def merc(lat, lon):
+    R = 6378137.0
+    return R * np.radians(lon), R * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
+
+
+def naip(lats, lons, cache_key):
+    """NAIP sampled at each grid cell (rows = lats, columns = lons), RGB.
+
+    Requested in Web Mercator (the service's own frame, square metres-like pixels: asking for degrees makes
+    the server stretch the box to the image's aspect and the picture lands in the wrong place), tiled under
+    its 4000 px limit at about NAIP_GROUND_M, then sampled bilinearly onto the map's grid."""
+    pad = 0.0002
+    X0, Y0 = merc(lats.min() - pad, lons.min() - pad)
+    X1, Y1 = merc(lats.max() + pad, lons.max() + pad)
+    res = NAIP_GROUND_M / math.cos(math.radians(float(lats.mean())))
+    W, H = int(math.ceil((X1 - X0) / res)), int(math.ceil((Y1 - Y0) / res))
+    mosaic = np.zeros((H, W, 3), dtype=np.uint8)
     nx, ny = math.ceil(W / NAIP_MAX), math.ceil(H / NAIP_MAX)
     for j in range(ny):
         for i in range(nx):
             px0, px1 = i * W // nx, (i + 1) * W // nx
             py0, py1 = j * H // ny, (j + 1) * H // ny
-            tw, te = w + (e - w) * px0 / W, w + (e - w) * px1 / W
-            tn, ts = n - (n - s) * py0 / H, n - (n - s) * py1 / H
-            url = NAIP_URL.format(w=tw, s=ts, e=te, n=tn, W=px1 - px0, H=py1 - py0)
-            p = get(url, os.path.join(CACHE, f'naip-{cache_key}-{i}-{j}.jpg'))
+            url = NAIP_URL.format(w=X0 + px0 * res, e=X0 + px1 * res, n=Y1 - py0 * res, s=Y1 - py1 * res, W=px1 - px0, H=py1 - py0)
+            p = get(url, os.path.join(CACHE, f'naipm-{cache_key}-{i}-{j}.jpg'))
             img = Image.open(p).convert('RGB')
             if img.size != (px1 - px0, py1 - py0): img = img.resize((px1 - px0, py1 - py0), Image.BILINEAR)
-            out[py0:py1, px0:px1] = np.asarray(img)
-    return out
+            mosaic[py0:py1, px0:px1] = np.asarray(img)
+    gx, _ = merc(np.full_like(lons, lats.mean()), lons)
+    _, gy = merc(lats, np.full_like(lats, lons.mean()))
+    fx = (gx - X0) / res - 0.5
+    fy = (Y1 - gy) / res - 0.5
+    X, Y = np.meshgrid(fx, fy)
+    ix, iy = np.clip(np.floor(X).astype(int), 0, W - 2), np.clip(np.floor(Y).astype(int), 0, H - 2)
+    ax, ay = (X - ix)[..., None], (Y - iy)[..., None]
+    m = mosaic.astype(np.float32)
+    out = (m[iy, ix] * (1 - ax) + m[iy, ix + 1] * ax) * (1 - ay) + (m[iy + 1, ix] * (1 - ax) + m[iy + 1, ix + 1] * ax) * ay
+    return np.clip(out + 0.5, 0, 255).astype(np.uint8)
 
 
 # ------------------------------------------------------------------ the ground under the roads
@@ -186,7 +212,7 @@ def level_roads(hm, roads, x0, z0, sp):
     out = hm.copy()
     out[near] = (road_h[near] - SINK_M) * (1 - t) + hm[near] * t
     holes = (best < -(HOLE_INSET_M + sp)).astype(np.uint8)
-    return out, holes, int(near.sum())
+    return out, holes, best, int(near.sum())
 
 
 # ------------------------------------------------------------------ main
@@ -213,12 +239,9 @@ def main():
     print(f'  heights {hm.min():.1f}–{hm.max():.1f} m ({time.time() - t:.1f} s)')
     bdir = os.path.join(mdir, 'build')
     os.makedirs(bdir, exist_ok=True)
-    # NAIP: the box's corners are pixel centres of the grid, so the image spans half a pixel more each side
-    n_, w_ = frame.latlon(x0 - sp / 2, z0 - sp / 2)
-    s_, e_ = frame.latlon(x1 + sp / 2, z1 + sp / 2)
     t = time.time()
-    rgb = naip(w_, s_, e_, n_, W, H, f'{args.map}-{W}x{H}')
-    Image.fromarray(rgb).save(os.path.join(bdir, 'color.jpg'), quality=92)
+    rgb = naip(lats, lons, args.map)
+    Image.fromarray(rgb).save(os.path.join(bdir, 'naip.jpg'), quality=92)
     print(f'  imagery {W} × {H} ({time.time() - t:.1f} s)')
     # the roads: every edge with a sample inside the grid, in the map frame (y = the graph's ride height)
     roads, km = [], 0.0
@@ -234,11 +257,29 @@ def main():
                 attribution=g.get('attribution', '') + '; imagery: USDA NAIP via USGS The National Map',
                 roads=roads)
     t = time.time()
-    flat, holes, n = level_roads(hm, roads, x0, z0, sp)
+    flat, holes, road_dist, n = level_roads(hm, roads, x0, z0, sp)
     flat.astype('<f4').tofile(os.path.join(bdir, 'height.f32'))
-    holes.tofile(os.path.join(bdir, 'holes.u8'))
     moved = np.abs(flat - hm)[np.abs(flat - hm) > 0]
     print(f'  ground levelled under the roads: {n} cells, median {np.median(moved):.2f} m, 99 % within {np.percentile(moved, 99):.2f} m ({time.time() - t:.1f} s); {int(holes.sum())} cells cut away under roads')
+    # step 4: land cover, the ground's textures and colour, buildings, trees
+    t = time.time()
+    classes = dress_map.landcover(lats, lons)
+    names = {10: 'trees', 20: 'shrub', 30: 'grass', 40: 'crops', 50: 'built-up', 60: 'bare', 80: 'water', 90: 'wetland'}
+    share = ', '.join(f'{names.get(int(c), c)} {100 * n_ / classes.size:.0f} %' for c, n_ in zip(*np.unique(classes, return_counts=True)) if n_ / classes.size >= 0.005)
+    print(f'  land cover (ESA WorldCover 10 m): {share} ({time.time() - t:.1f} s)')
+    weights = dress_map.ground_weights(classes, rgb, road_dist, 6.0, sp)
+    dress_map.control_map(weights, holes).astype('<u4').tofile(os.path.join(bdir, 'control.u32'))
+    Image.fromarray((dress_map.colour_map(rgb, weights, road_dist) * 255 + 0.5).astype(np.uint8)).save(os.path.join(bdir, 'color.png'))
+    t = time.time()
+    blds, bmask = dress_map.buildings(frame, x0, z0, x1, z1, flat, sp, args.map)
+    print(f'  buildings (OpenStreetMap): {len(blds)}, {sum(b["roof"] == "gable" for b in blds)} with gable roofs ({time.time() - t:.1f} s)')
+    t = time.time()
+    trees = dress_map.place_trees(classes, rgb, flat, road_dist, bmask, x0, z0, sp)
+    trees.astype('<f4').tofile(os.path.join(bdir, 'trees.f32'))
+    counts = np.bincount(trees[:, 5].astype(int), minlength=len(dress_map.SPECIES))
+    print(f'  trees: {len(trees)} (' + ', '.join(f'{n_} {dress_map.SPECIES[k]}' for k, n_ in enumerate(counts)) + f') ({time.time() - t:.1f} s)')
+    area.update(buildings=blds, species=dress_map.SPECIES, ground=dress_map.GROUND,
+                attribution=area['attribution'] + '; land cover: ESA WorldCover 2021 (CC BY 4.0)')
     json.dump(area, open(os.path.join(bdir, 'area.json'), 'w'))
     print(f'  {len(roads)} roads, {km:.1f} km → maps/{args.map}/build/')
 

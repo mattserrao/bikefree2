@@ -43,9 +43,11 @@ Change a pin only with a test on the M4 Air, in `tools/install_addons.sh` and he
 | Godot Road Generator | 0.9.5 @ `7cbefde` | MIT |
 | Sky3D | 2.1.0 @ `6e151bc` | MIT |
 
-Planned, not yet installed: OSM2World (buildings, LGPL, build-time only), EZ-Tree or Cosmo Tree Gen
-(trees), an octahedral impostor baker, Material Maker 1.6 (materials), MPFB 2 in Blender (rider).
-Data: OpenStreetMap and Overture buildings (ODbL), AWS Terrain Tiles, USGS NAIP, ESA WorldCover.
+Planned, not yet installed: OSM2World (buildings with tagged roofs, LGPL, build-time only), MPFB 2 in
+Blender (rider). Step 4 chose ambientCG's CC0 photo-scanned materials over Material Maker (realism with no
+GUI step), its own tree generator and impostor renderer over EZ-Tree, and its own building mesher (most
+CNY houses have no roof tags, which OSM2World draws flat).
+Data: OpenStreetMap (ODbL), AWS Terrain Tiles, USGS NAIP, ESA WorldCover (CC BY 4.0), ambientCG (CC0).
 
 ## Build order
 
@@ -115,10 +117,31 @@ Each step ends with something you can ride, and its gate includes the frame budg
       dresses it (WorldCover, trees, buildings, Material Maker textures)
 - **Gate:** the route's profile matches bikefree's (done); 60 fps (to measure on the Air).
 
-### 4 — Dress it
-- [ ] WorldCover → Terrain3D control map and foliage instancer lists
-- [ ] Trees with impostors; OSM2World + Overture buildings; Material Maker road and ground
-- **Gate:** under 600 draw calls / 2M triangles, 60 fps sustained for 60 minutes.
+### 4 — Dress it *(built; the 60 fps check needs the Air)*
+- [x] Land cover: ESA WorldCover 10 m (`tools/dress_map.py`) → the Terrain3D control map: five ground
+      textures (grass, forest floor, soil, gravel, pavement) blended over 6 m across class borders, pavement
+      picked out of NAIP, mown verges along roads, holes under roads in the same map
+- [x] Ground colour: NAIP under photo-scanned detail (the textures are neutral, mean 0.8; NAIP is lifted to
+      match), shaded and browned under forest, verge green along roads. NAIP is now fetched in Web
+      Mercator and resampled: asking the service for degrees misplaced it by up to ~60 m
+- [x] Trees (`tools/make_trees.gd`, `src/world/tree_field.gd`): procedural maple, oak and spruce
+      (LOD0 250–510 triangles, LOD1 ~40) with an impostor atlas rendered at build time; 289k trees from
+      WorldCover's tree cover plus canopy picked out of NAIP in yards and hedgerows, kept 3.5 m off roads,
+      off buildings and pavement. Near (60 m, shadows) and middle (300 m) are refilled round the rider in
+      four frustum-culled quadrants; far cards (to 3 km) are one MultiMesh per 512 m tile. Dithered
+      cross-fades by a global `rider_camera`, so the shadow pass agrees
+- [x] Buildings (`src/world/map_buildings.gd`): 4,647 OSM footprints; houses gabled on their oriented
+      box (3,348), flat roofs elsewhere; siding tinted per house or brick, windows drawn by the shader from
+      the wall's UVs; 96k triangles in 256 m tiles
+- [x] Materials: ambientCG's CC0 photo-scanned sets (`tools/make_materials.py`) instead of Material Maker
+      for now: real asphalt, grass, leaf litter, soil, bark, siding, brick and shingles, with no GUI step
+- [x] Budget, counted on a software renderer along Howlett Hill (forest, suburb, the mall): 234–321 draw
+      calls, 0.86–1.59M triangles (budget 600 / 2M). Densest at the start, in forest
+- [ ] 60 fps sustained for 60 minutes on the M4 Air
+- [ ] Not yet: OSM2World for buildings with tagged roof shapes, Overture footprints where OSM has none,
+      water, wind on far trees, grass on the ground close up
+- **Gate:** under 600 draw calls / 2M triangles (on the software count), 60 fps sustained for 60 minutes
+  (to measure on the Air).
 
 ### 5 — City scale
 - [ ] PGH or NYC Central Park: dense junctions, landmarks, traffic and crowds on Road Generator lanes

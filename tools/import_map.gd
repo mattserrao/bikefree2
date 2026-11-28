@@ -1,13 +1,16 @@
 extends SceneTree
-## Import a built map area into Godot: the ground into Terrain3D region files and the roads into
-## baked meshes. Run after tools/build_map.py:
+## Import a built map area into Godot. Run after tools/build_map.py:
 ##
 ##   godot --headless --path . --script res://tools/import_map.gd -- <map id>
 ##
-## Reads maps/<id>/build/{area.json, height.f32, color.jpg}; writes maps/<id>/terrain/ (Terrain3D
-## regions: heights 16-bit, colour from NAIP) and maps/<id>/roads.res (MapRoads.bake: the roads as a
-## few meshes, one per 512 m tile). Terrain3D has no Linux arm64 library: run this on x86_64 Linux
-## or on the Mac's own Godot.
+## Reads maps/<id>/build/ and writes, in maps/<id>/:
+##   terrain/     Terrain3D regions: heights (16-bit), the control map (ground textures, holes under
+##                roads), the colour map
+##   roads.res    MapTiles: the roads (Godot Road Generator's segments, junction discs), per 512 m tile
+##   walls.res, roofs.res   MapTiles: the buildings, per 256 m tile
+##   trees.res    MapTrees: every tree, binned 64 m, ready for MultiMesh buffers
+##   world.json   what the world needs at run time
+## Terrain3D has no Linux arm64 library: run this on x86_64 Linux or on the Mac's own Godot.
 
 var _id := ""
 
@@ -43,7 +46,9 @@ func _run() -> void:
 		quit(1)
 		return
 	var height_img := Image.create_from_data(w, h, false, Image.FORMAT_RF, heights)
-	var color_img := Image.load_from_file(ProjectSettings.globalize_path(dir + "/build/color.jpg"))
+	var control := FileAccess.get_file_as_bytes(dir + "/build/control.u32")
+	var control_img := Image.create_from_data(w, h, false, Image.FORMAT_RF, control)   # (uint32 bits, read as float)
+	var color_img := Image.load_from_file(ProjectSettings.globalize_path(dir + "/build/color.png"))
 	color_img.convert(Image.FORMAT_RGBA8)
 	if color_img.get_size() != Vector2i(w, h):
 		color_img.resize(w, h, Image.INTERPOLATE_BILINEAR)
@@ -55,18 +60,21 @@ func _run() -> void:
 	terrain.set("save_16_bit", true)
 	var data = terrain.get("data")
 	# import_images places pixel (0, 0) at global_position, one pixel per vertex
-	data.import_images([height_img, null, color_img], Vector3(g.x0, 0.0, g.z0), 0.0, 1.0)
-	# cut the ground away under the roads (well inside their edges), so no LOD can poke through
-	var holes := FileAccess.get_file_as_bytes(dir + "/build/holes.u8")
-	var cut := 0
-	if holes.size() == w * h:
-		for j in h:
-			for i in w:
-				if holes[j * w + i]:
-					data.set_control_hole(Vector3(g.x0 + i * g.spacing, 0.0, g.z0 + j * g.spacing), true)
-					cut += 1
-		data.update_maps(1, true, false)   # Terrain3DRegion.TYPE_CONTROL
-	print("  %d cells cut away under the roads" % cut)
+	data.import_images([height_img, control_img, color_img], Vector3(g.x0, 0.0, g.z0), 0.0, 1.0)
+	# check: the control map's bits landed (base texture id, holes) as tools/dress_map.py packed them
+	var bad := 0
+	for k in 200:
+		var i := (k * 7919) % w
+		var j := (k * 104729) % h
+		var bits := control.decode_u32((j * w + i) * 4)
+		var pos := Vector3(g.x0 + i * g.spacing, 0.0, g.z0 + j * g.spacing)
+		if int(data.get_control_base_id(pos)) != (bits >> 27) or bool(data.get_control_hole(pos)) != bool((bits >> 2) & 1):
+			bad += 1
+	if bad > 0:
+		printerr("Control map: %d of 200 cells read back wrong" % bad)
+		quit(1)
+		return
+	print("  control map read back right (ground textures %s)" % ", ".join(area.ground))
 	var out := dir + "/terrain"
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(out))
 	for f in DirAccess.get_files_at(out):
@@ -93,10 +101,21 @@ func _run() -> void:
 	JsonFile.write(dir + "/world.json", {
 		id = _id, name = cfg.name, preset = area.preset, route = area.route, origin = area.origin, kx = area.kx, ky = area.ky,
 		grid = area.grid, heights = area.heights, region_size = terrain.get("region_size"), attribution = area.attribution,
+		ground = area.ground, species = area.species,
 	})
 	t0 = Time.get_ticks_msec()
+	var trees := MapTrees.from_rows(FileAccess.get_file_as_bytes(dir + "/build/trees.f32"), area.species.size())
+	var terr := ResourceSaver.save(trees, dir + "/trees.res", ResourceSaver.FLAG_COMPRESS)
+	print("Trees: %d in %d bins → %s/trees.res (%s, %d ms)" % [trees.count, trees.bins.size(), dir, error_string(terr), Time.get_ticks_msec() - t0])
+	t0 = Time.get_ticks_msec()
+	var b := MapBuildings.build(area.buildings)
+	for part in ["walls", "roofs"]:
+		var res: MapTiles = b[part]
+		ResourceSaver.save(res, "%s/%s.res" % [dir, part], ResourceSaver.FLAG_COMPRESS)
+	print("Buildings: %d → %d wall meshes, %d roof meshes, %d triangles (%d ms)" % [area.buildings.size(), b.walls.meshes.size(), b.roofs.meshes.size(), b.walls.triangles + b.roofs.triangles, Time.get_ticks_msec() - t0])
+	t0 = Time.get_ticks_msec()
 	terrain.queue_free()
-	var roads: MapRoads = await _build_roads(area.roads)
+	var roads: MapTiles = await _build_roads(area.roads)
 	var err := ResourceSaver.save(roads, dir + "/roads.res", ResourceSaver.FLAG_COMPRESS)
 	print("Roads: %d meshes, %d triangles → %s/roads.res (%s, %d ms)" % [roads.meshes.size(), roads.triangles, dir, error_string(err), Time.get_ticks_msec() - t0])
 	quit(0 if err == OK else 1)
@@ -116,7 +135,7 @@ const END_TRIM_M := 0.35      ## a road stops this far inside its junction's dis
 var RP: GDScript = load("res://addons/road-generator/nodes/road_point.gd")
 
 
-func _build_roads(roads: Array) -> MapRoads:
+func _build_roads(roads: Array) -> MapTiles:
 	var mgr: Node3D = load("res://addons/road-generator/nodes/road_manager.gd").new()
 	mgr.name = "Roads"
 	root.add_child(mgr)
@@ -184,11 +203,11 @@ func _build_roads(roads: Array) -> MapRoads:
 			continue
 		var p := _find_end(roads, key)
 		var mi := MeshInstance3D.new()
-		mi.mesh = MapRoads.disc(p + Vector3(0, 0.03, 0), ends[key] + 0.4)
+		mi.mesh = MapTiles.disc(p + Vector3(0, 0.03, 0), ends[key] + 0.4)
 		root.add_child(mi)
 		instances.append(mi)
 	print("  Road Generator: %d containers, %d segments, %d junction discs" % [mgr.get_child_count(), instances.size() - discs.size(), counts.values().filter(func(n): return n >= 2).size()])
-	return MapRoads.merge(instances)
+	return MapTiles.merge(instances)
 
 
 func _half_width(kind: String) -> float:

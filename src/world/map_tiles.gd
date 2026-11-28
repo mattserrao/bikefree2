@@ -1,8 +1,8 @@
-class_name MapRoads
+class_name MapTiles
 extends Resource
-## A map's roads baked into a few meshes (one per TILE_M tile, one surface), so the whole road
-## network costs a handful of draw calls. Built by tools/import_map.gd from Godot Road Generator's
-## segments plus a disc at each junction; loaded by the world.
+## Map meshes baked into a few big ones (one per tile, one surface): the roads, the buildings' walls and
+## roofs, each costs a handful of draw calls. Built by tools/import_map.gd (roads from Godot Road Generator's
+## segments and junction discs; buildings from OSM footprints); loaded by the world.
 
 const TILE_M := 512.0
 
@@ -13,7 +13,7 @@ const TILE_M := 512.0
 
 ## Merge mesh instances (Road Generator's segments, junction discs) into one mesh per tile, keeping
 ## their world transforms, normals and UVs.
-static func merge(instances: Array) -> MapRoads:
+static func merge(instances: Array, tile_m := TILE_M) -> MapTiles:
 	var tools := {}   # Vector2i → SurfaceTool
 	for mi in instances:
 		var mesh: Mesh = mi.mesh
@@ -21,14 +21,14 @@ static func merge(instances: Array) -> MapRoads:
 			continue
 		var xf: Transform3D = mi.global_transform
 		var c := xf * mesh.get_aabb().get_center()
-		var tile := Vector2i(floori(c.x / TILE_M), floori(c.z / TILE_M))
+		var tile := Vector2i(floori(c.x / tile_m), floori(c.z / tile_m))
 		if not tools.has(tile):
 			var st := SurfaceTool.new()
 			st.begin(Mesh.PRIMITIVE_TRIANGLES)
 			tools[tile] = st
 		for s in mesh.get_surface_count():
 			tools[tile].append_from(mesh, s, xf)
-	var out := MapRoads.new()
+	var out := MapTiles.new()
 	for tile in tools:
 		var st: SurfaceTool = tools[tile]
 		st.index()

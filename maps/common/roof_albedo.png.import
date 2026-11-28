@@ -2,9 +2,9 @@
 
 importer="texture"
 type="CompressedTexture2D"
-uid="uid://byr7if7cybgn3"
-path.s3tc="res://.godot/imported/ground_normal_r.png-1e19e426d88630abb9b3d8c5a3effe67.s3tc.ctex"
-path.etc2="res://.godot/imported/ground_normal_r.png-1e19e426d88630abb9b3d8c5a3effe67.etc2.ctex"
+uid="uid://cfildvrp2a0ab"
+path.s3tc="res://.godot/imported/roof_albedo.png-eda144e6c818ad3a5e5b4a7c324fa02e.s3tc.ctex"
+path.etc2="res://.godot/imported/roof_albedo.png-eda144e6c818ad3a5e5b4a7c324fa02e.etc2.ctex"
 metadata={
 "imported_formats": ["s3tc_bptc", "etc2_astc"],
 "vram_texture": true
@@ -12,8 +12,8 @@ metadata={
 
 [deps]
 
-source_file="res://maps/common/ground_normal_r.png"
-dest_files=["res://.godot/imported/ground_normal_r.png-1e19e426d88630abb9b3d8c5a3effe67.s3tc.ctex", "res://.godot/imported/ground_normal_r.png-1e19e426d88630abb9b3d8c5a3effe67.etc2.ctex"]
+source_file="res://maps/common/roof_albedo.png"
+dest_files=["res://.godot/imported/roof_albedo.png-eda144e6c818ad3a5e5b4a7c324fa02e.s3tc.ctex", "res://.godot/imported/roof_albedo.png-eda144e6c818ad3a5e5b4a7c324fa02e.etc2.ctex"]
 
 [params]
 
