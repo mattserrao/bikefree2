@@ -1,0 +1,10 @@
+{
+  "id": "cny-howlett",
+  "name": "Howlett Hill, Camillus NY",
+  "note": "The first bikefree2 map (PLAN step 3): one CNY ride, Howlett Hill, with the ground around it.",
+  "graph": "maps/source/cny.graph.json",
+  "preset": "cny-howlett-hill",
+  "marginM": 1000,
+  "spacingM": 2,
+  "regionSize": 1024
+}

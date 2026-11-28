@@ -11,6 +11,8 @@ jobs:
       GODOT_VERSION: 4.7.2-stable
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Download Godot ${{ env.GODOT_VERSION }}
         run: |
@@ -23,6 +25,12 @@ jobs:
 
       - name: Unit tests
         run: $GODOT --headless --path . --script res://tests/run_tests.gd
+
+      - name: The test ride's .fit reads cleanly in Garmin's FIT SDK
+        run: |
+          (cd tools/fit && npm install --no-audit --no-fund)
+          E2E="$HOME/.local/share/godot/app_userdata/bikefree2/e2e"
+          node tools/check_fit.mjs "$E2E/quick-spin-20.fit" "$E2E/expected.json"
 
       - name: Pinned plugins load
         run: |

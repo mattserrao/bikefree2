@@ -15,6 +15,8 @@
 
 # Map build caches (as in bikefree: tools/.cache/)
 /tools/.cache/
+/maps/*/build/
 
 # macOS
 .DS_Store
+node_modules/
