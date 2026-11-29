@@ -3,6 +3,7 @@ shader_type spatial;
 // water's depth (the depth buffer under it), so shores fade into the ground; the sky's reflection comes
 // from the environment through the low roughness.
 render_mode blend_mix, cull_disabled, depth_draw_opaque, specular_schlick_ggx;
+global uniform float world_time;   // seconds, from RideWorld (frozen for QC shots)
 
 uniform sampler2D depth_tex : hint_depth_texture, filter_linear;
 uniform sampler2D ripple_a : hint_normal, filter_linear_mipmap, repeat_enable;
@@ -21,8 +22,8 @@ void vertex() {
 
 void fragment() {
 	vec2 p = map_xz * ripple_scale;
-	vec3 na = texture(ripple_a, p + flow * TIME).xyz;
-	vec3 nb = texture(ripple_b, p * 2.3 - flow.yx * 1.7 * TIME).xyz;
+	vec3 na = texture(ripple_a, p + flow * world_time).xyz;
+	vec3 nb = texture(ripple_b, p * 2.3 - flow.yx * 1.7 * world_time).xyz;
 	NORMAL_MAP = normalize(mix(na, nb, 0.5));
 	NORMAL_MAP_DEPTH = 0.6;
 	float z = texture(depth_tex, SCREEN_UV).r;

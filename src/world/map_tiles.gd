@@ -90,3 +90,61 @@ static func water(bodies: Array, tile_m := TILE_M) -> MapTiles:
 		out.tiles.append(tile)
 		out.triangles += m.surface_get_array_index_len(0) / 3
 	return out
+
+
+## Beams (tools/dress_map.py bridge_beams): [ax, ay, az, bx, by, bz, side_x, side_z, w, h, r, g, b], each a
+## box from a to b, w wide along the horizontal side and h deep across, vertex-coloured, per tile.
+static func beams(list: Array, tile_m := TILE_M) -> MapTiles:
+	var tools := {}
+	for bm in list:
+		var a := Vector3(bm[0], bm[1], bm[2])
+		var b := Vector3(bm[3], bm[4], bm[5])
+		var d := b - a
+		if d.length() < 0.01:
+			continue
+		var side := Vector3(bm[6], 0, bm[7]).normalized()
+		var up := d.normalized().cross(side).normalized()
+		if up.y < 0.0:
+			up = -up
+		if up.length() < 0.5:
+			up = Vector3.UP
+		var hs: Vector3 = side * float(bm[8]) / 2.0
+		var hu: Vector3 = up * float(bm[9]) / 2.0
+		var col := Color(bm[10], bm[11], bm[12])
+		var c := (a + b) / 2.0
+		var tile := Vector2i(floori(c.x / tile_m), floori(c.z / tile_m))
+		if not tools.has(tile):
+			var st := SurfaceTool.new()
+			st.begin(Mesh.PRIMITIVE_TRIANGLES)
+			tools[tile] = st
+		var st: SurfaceTool = tools[tile]
+		# the four long faces and the two ends
+		var corners := func(p: Vector3) -> Array: return [p - hs - hu, p + hs - hu, p + hs + hu, p - hs + hu]
+		var ca: Array = corners.call(a)
+		var cb: Array = corners.call(b)
+		for k in 4:
+			var n: Vector3 = [-hu, hs, hu, -hs][k].normalized()
+			_quad(st, ca[k], ca[(k + 1) % 4], cb[(k + 1) % 4], cb[k], n, col)
+		_quad(st, ca[3], ca[2], ca[1], ca[0], -d.normalized(), col)
+		_quad(st, cb[0], cb[1], cb[2], cb[3], d.normalized(), col)
+	var out := MapTiles.new()
+	for tile in tools:
+		var st: SurfaceTool = tools[tile]
+		st.index()
+		var m := st.commit()
+		out.meshes.append(m)
+		out.tiles.append(tile)
+		out.triangles += m.surface_get_array_index_len(0) / 3
+	return out
+
+
+## A quad as two triangles with a face normal; wound so it faces along n (Godot's front faces wind
+## clockwise seen from the front).
+static func _quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, col: Color) -> void:
+	var tri := [a, b, c, a, c, d]
+	if (b - a).cross(c - a).dot(n) > 0.0:
+		tri = [a, c, b, a, d, c]
+	for v in tri:
+		st.set_color(col)
+		st.set_normal(n)
+		st.add_vertex(v)

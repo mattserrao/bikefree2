@@ -41,6 +41,10 @@ textures/vram_compression/import_s3tc_bptc=true
 
 [shader_globals]
 
+world_time={
+"type": "float",
+"value": 0.0
+}
 rider_camera={
 "type": "vec3",
 "value": Vector3(0, 0, 0)

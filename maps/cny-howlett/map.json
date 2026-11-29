@@ -7,5 +7,6 @@
   "marginM": 1000,
   "spacingM": 2,
   "regionSize": 1024,
-  "region": "Camillus"
+  "region": "Camillus",
+  "naipMaxPx": 4000
 }

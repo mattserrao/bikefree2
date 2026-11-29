@@ -43,6 +43,10 @@ var _net: NetRide              ## the endless ride, when exploring
 var _maps: Array[Dictionary] = []    ## MapRegistry.list()
 var _map := {}                 ## the map being ridden
 var _attr: Label               ## the map's data credits
+var _power_bar: PowerBar
+var _minimap: Minimap
+var _minimap_route: RideRoute  ## what the minimap shows
+var _minimap_len := 0.0
 var _ftp_new := 0              ## an FTP test's result, waiting to be saved
 
 
@@ -283,9 +287,13 @@ func _load_map(id: String) -> void:
 	graph = RideGraph.load_file(_map.graph)
 	if world.load_map(_map.id):
 		scenery = graph.preset_route(world.world.preset)
+		world.add_traffic(graph)
 	settings.map_id = _map.id
 	if _attr != null:
 		_attr.text = world.attribution()
+	if _minimap != null and world.projection != null:
+		_minimap.set_roads(graph, world.projection)
+		_minimap_route = null
 
 
 ## What to ride on this map: free ride and workouts roll through its scenery, its route, exploring its
@@ -415,6 +423,16 @@ func _process(delta: float) -> void:
 		world.update_ride(r, pos, session.speed_mps, delta, session.cadence)
 		var gap := session.pacer_gap()
 		world.update_pacer(r if on_map else null, session.pacer_pos() if on_map and not is_nan(gap) else NAN, session.pacer.speed, session.pacer.cadence(), delta)
+		if _minimap != null and _hud.visible:
+			if _minimap_route != r or (r == session.route and _net != null and r.total != _minimap_len):
+				_minimap_route = r
+				_minimap_len = r.total
+				_minimap.set_route(r, world.projection)
+			var fwd := -world.rider.global_basis.z
+			var pacer_xz := Vector2(NAN, NAN)
+			if world.pacer.visible:
+				pacer_xz = Vector2(world.pacer.global_position.x, world.pacer.global_position.z)
+			_minimap.set_rider(Vector2(world.rider.global_position.x, world.rider.global_position.z), atan2(fwd.x, -fwd.z), pacer_xz)
 	if _hud.visible:
 		_update_hud()
 		if session.running:
@@ -491,6 +509,12 @@ func _weight_kg() -> float:
 func _update_hud() -> void:
 	var s := session
 	_labels.power.text = "%d" % roundi(s.power3s())
+	var tgt_w := -1.0
+	if s.mode == "workout" and not s.workout.is_empty() and not s.workout_done:
+		tgt_w = s.workout_target()
+	elif not s.target.is_empty() and s.target.mode == "ERG":
+		tgt_w = s.target.value
+	_power_bar.set_power(s.power3s(), settings.ftp, tgt_w)
 	_labels.cadence.text = "%d" % roundi(s.cadence)
 	_labels.speed.text = _speed(s.speed_mps)
 	_labels.hr.text = "%d" % s.hr if s.hr > 0 else "–"
@@ -816,6 +840,21 @@ func _build_hud() -> void:
 	_tile(top, "cadence", "rpm")
 	_tile(top, "hr", "bpm")
 	_tile(top, "speed", "speed")
+	_power_bar = PowerBar.new()
+	_power_bar.position = Vector2(20, 122)
+	_power_bar.size = Vector2(554, 14)
+	_power_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_power_bar)
+	_minimap = Minimap.new()
+	_minimap.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_minimap.offset_left = -238
+	_minimap.offset_right = -18
+	_minimap.offset_top = -370
+	_minimap.offset_bottom = -150   # above the bottom panel
+	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_minimap)
+	if world.projection != null:
+		_minimap.set_roads(graph, world.projection)
 	var right := HBoxContainer.new()
 	right.add_theme_constant_override("separation", 10)
 	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 18)

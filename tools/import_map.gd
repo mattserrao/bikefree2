@@ -9,6 +9,7 @@ extends SceneTree
 ##   roads.res    MapTiles: the roads (Godot Road Generator's segments, junction discs), per 512 m tile
 ##   walls.res, roofs.res   MapTiles: the buildings, per 256 m tile
 ##   trees.res    MapTrees: every tree, binned 64 m, ready for MultiMesh buffers
+##   bridges.res  MapTiles: the bridges' decks, parapets, piers and superstructures (vertex colours)
 ##   water.res    MapTiles: the water surfaces (flat quads at each body's level), per 512 m tile
 ##   world.json   what the world needs at run time
 ## Terrain3D has no Linux arm64 library: run this on x86_64 Linux or on the Mac's own Godot.
@@ -102,7 +103,7 @@ func _run() -> void:
 	JsonFile.write(dir + "/world.json", {
 		id = _id, name = cfg.name, preset = area.preset, route = area.route, origin = area.origin, kx = area.kx, ky = area.ky,
 		grid = area.grid, heights = area.heights, region_size = terrain.get("region_size"), attribution = area.attribution,
-		ground = area.ground, species = area.species,
+		ground = area.ground, species = area.species, traffic = area.get("traffic", true), crowds = area.get("crowds", false),
 	})
 	t0 = Time.get_ticks_msec()
 	var trees := MapTrees.from_rows(FileAccess.get_file_as_bytes(dir + "/build/trees.f32"), area.species.size())
@@ -114,6 +115,9 @@ func _run() -> void:
 		var res: MapTiles = b[part]
 		ResourceSaver.save(res, "%s/%s.res" % [dir, part], ResourceSaver.FLAG_COMPRESS)
 	print("Buildings: %d → %d wall meshes, %d roof meshes, %d triangles (%d ms)" % [area.buildings.size(), b.walls.meshes.size(), b.roofs.meshes.size(), b.walls.triangles + b.roofs.triangles, Time.get_ticks_msec() - t0])
+	var beams := MapTiles.beams(area.get("beams", []))
+	ResourceSaver.save(beams, dir + "/bridges.res", ResourceSaver.FLAG_COMPRESS)
+	print("Bridges: %d beams → %d meshes, %d triangles" % [area.get("beams", []).size(), beams.meshes.size(), beams.triangles])
 	var water := MapTiles.water(area.get("water", []))
 	ResourceSaver.save(water, dir + "/water.res", ResourceSaver.FLAG_COMPRESS)
 	print("Water: %d bodies → %d meshes, %d triangles" % [area.get("water", []).size(), water.meshes.size(), water.triangles])
@@ -173,6 +177,8 @@ func _build_roads(roads: Array) -> MapTiles:
 			var a: Vector3 = pts[maxi(0, i - 1)]
 			var b: Vector3 = pts[mini(pts.size() - 1, i + 1)]
 			rp.global_position = pts[i]
+			if spec[0] == 1:   # a one-lane road is laid half a lane left of its point: centre it on the line
+				rp.global_position += (b - a).cross(Vector3.UP).normalized() * spec[1] / 2.0
 			rp.global_basis = Basis.looking_at(-(b - a).normalized(), Vector3.UP)
 			var td: Array[int] = []
 			td.assign([RP.LaneDir.REVERSE, RP.LaneDir.FORWARD] if spec[0] == 2 else [RP.LaneDir.BOTH])

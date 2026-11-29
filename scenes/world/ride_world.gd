@@ -26,13 +26,23 @@ var camera: Camera3D
 var rider: RiderModel
 var pacer: RiderModel
 var grass: GrassField
+var traffic: Traffic
 var trees: TreeField
+## Seconds for the wind, grass and water (the `world_time` shader global); QC shots freeze it.
+var world_time := 0.0
+var freeze_time := false
 var _cam_pos := Vector3.ZERO
 var _cam_look := Vector3.ZERO
 var _placed := false
 
 
 ## Build the world for a map. Returns false if the map or a plugin is missing.
+func _process(delta: float) -> void:
+	if not freeze_time:
+		world_time = fmod(world_time + delta, 3600.0)
+	RenderingServer.global_shader_parameter_set(&"world_time", world_time)
+
+
 func load_map(id: String) -> bool:
 	var dir := "res://maps/%s" % id
 	var w = JSON.parse_string(FileAccess.get_file_as_string(dir + "/world.json"))
@@ -47,6 +57,7 @@ func load_map(id: String) -> bool:
 		return false
 	_make_roads(dir)
 	_make_water(dir)
+	_make_bridges(dir)
 	_make_buildings(dir)
 	_make_trees(dir)
 	_make_grass()
@@ -144,6 +155,32 @@ func _make_roads(dir: String) -> void:
 	mat.set_shader_parameter("asphalt", load("res://maps/common/asphalt_albedo.png"))
 	mat.set_shader_parameter("asphalt_normal", load("res://maps/common/asphalt_normal_r.png"))
 	_add_tiles("Roads", roads, mat, false)
+
+
+## Cars on the map's roads, and people on a city's sidewalks (world.json traffic / crowds), from its graph.
+func add_traffic(graph: RideGraph) -> void:
+	if traffic != null:
+		traffic.queue_free()
+		traffic = null
+	if not world.get("traffic", true) and not world.get("crowds", false):
+		return
+	traffic = Traffic.new()
+	traffic.name = "Traffic"
+	add_child(traffic)
+	traffic.setup(graph, projection, graph.json.get("widths", {}), world.get("traffic", true), world.get("crowds", false))
+
+
+## Bridges under and over the bridged roads (MapTiles.beams, vertex-coloured). Older maps have none.
+func _make_bridges(dir: String) -> void:
+	if not ResourceLoader.exists(dir + "/bridges.res"):
+		return
+	var b: MapTiles = load(dir + "/bridges.res")
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = 0.75
+	mat.metallic = 0.2
+	_add_tiles("Bridges", b, mat, true, 3000.0)
 
 
 ## Rivers and ponds (MapTiles.water, water.gdshader). Older maps have none.
@@ -269,7 +306,7 @@ func update_pacer(route: RideRoute, pos_m: float, speed_mps: float, cadence_rpm:
 	pacer.visible = route != null and not is_nan(pos_m)
 	if pacer.visible:
 		var xf := pose_at(route, pos_m)
-		pacer.global_transform = Transform3D(xf.basis, xf.origin - xf.basis.x * 0.9)   # a little left of you
+		pacer.global_transform = Transform3D(xf.basis, xf.origin + xf.basis.x * 0.6)   # a little right of you, clear of the oncoming lane
 		pacer.pose(delta, speed_mps, cadence_rpm)
 
 
@@ -302,6 +339,8 @@ func update_ride(route: RideRoute, pos_m: float, speed_mps: float, delta: float,
 		trees.follow(_cam_pos)
 	if grass != null:
 		grass.update(_cam_pos)
+	if traffic != null:
+		traffic.step(delta, xf.origin)
 
 
 ## The map's attribution line, for the screen.

@@ -43,6 +43,7 @@ func _run() -> void:
 		return
 	var g := RideGraph.load_file(MapRegistry.entry(map_id).graph)
 	var route := g.preset_route(w.world.preset)
+	w.add_traffic(g)
 	for s in spots:
 		w._placed = false
 		for f in 40:

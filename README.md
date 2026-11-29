@@ -37,12 +37,19 @@ Open `project.godot` in Godot 4.7.2.
 2. Open the app (or press Play, F5). It starts Bluetooth and scans. Pick your trainer, heart-rate
    strap and Zwift Ride and press **Connect**; next time they connect by themselves.
    No bike handy? Turn on **Demo trainer**: a rider at 85 rpm with the trainer holding its targets.
-3. Choose what to ride (Howlett Hill, the demo GPX route, a free ride or a workout), your shifting
-   (ERG virtual gears or SIM), Hill feel, units, weight and FTP, and press **Ride**. Pedal to start.
-4. While riding: **← →** shift, **↑ ↓** grade (free ride) or workout intensity, **Space** pause,
-   **L** lap, **Tab** next workout step, **Esc** finish, **I** the frame-budget overlay.
+3. Choose the map (Howlett Hill, Camillus NY or Three Rivers, Pittsburgh), what to ride (its route,
+   exploring its roads, the demo GPX route, a free ride or a workout; free rides and workouts roll
+   through the map), a pacer, your shifting (ERG virtual gears or SIM), Hill feel, units, weight and
+   FTP, and press **Ride**. Pedal to start.
+4. While riding: **← →** shift, **↑ ↓** grade (free ride) or workout intensity, **A / W / D** turn
+   left / go straight / turn right at the next junction when exploring, **Space** pause, **L** lap,
+   **Tab** next workout step, **Esc** finish, **I** the frame-budget overlay.
 5. Finish with **Esc**: **Save and export .fit** writes the file to `~/Downloads/bikefree2/`, ready
    for Strava or Garmin Connect. Saved rides are listed on the menu with **Export .fit**.
+
+To check the 60 fps budget, press **Benchmark 5 min** (or 60 min) on the menu, or run the app with
+`-- --bench 60`: it rides the map's route on the demo trainer and writes a per-second CSV and a
+PASS/FAIL report to `~/Downloads/bikefree2/`.
 
 If Play from the editor never asks for Bluetooth, macOS is applying the *editor's* Bluetooth
 permission. Export the app instead (next section). The step-1 spike is still in `scenes/spike/`.
@@ -51,6 +58,7 @@ permission. Export the app instead (next section). The step-1 spike is still in 
 
 1. In Godot: **Editor → Manage Export Templates → Download and Install** (4.7.2).
 2. **Project → Export → macOS → Export Project**, save to `build/bikefree2.zip`, and unzip it.
+   (Or download the `bikefree2-macos` artifact from the latest **macOS app** run on GitHub Actions.)
    The preset builds a universal app, ad-hoc signed, with the Bluetooth permission text in Info.plist.
 3. Move `bikefree2.app` to Applications (not Downloads), then open it. The first time, macOS may
    block it: open **System Settings → Privacy & Security** and choose **Open Anyway**.
@@ -59,7 +67,8 @@ permission. Export the app instead (next section). The step-1 spike is still in 
 ## Maps
 
 A map is an area round one ride, built from open data and committed (Terrain3D regions and baked
-roads go through Git LFS). `maps/cny-howlett/map.json` says what to build; then:
+roads go through Git LFS). Each `maps/<id>/map.json` says what to build (`cny-howlett`,
+`pgh-three-rivers`); then:
 
 ```sh
 python3 tools/make_materials.py                     # once: ambientCG textures → maps/common/
@@ -68,19 +77,25 @@ python3 tools/build_map.py --map cny-howlett        # heights, imagery, land cov
 godot --headless --path . --script res://tools/import_map.gd -- cny-howlett   # → Terrain3D, roads, buildings, trees
 ```
 
-`build_map.py` needs numpy, Pillow and rasterio (`pip install numpy pillow rasterio`).
+`build_map.py` needs numpy, scipy, Pillow and rasterio, and duckdb for Overture's footprints
+(`pip install numpy scipy pillow rasterio duckdb`).
 
 `import_map.gd` needs Terrain3D's library for the machine (x86_64 Linux or the Mac; there is no
 Linux arm64 build). To look at a map without the Mac, render views along its route (software Vulkan
 under Xvfb; it also prints draw calls and triangles):
 
 ```sh
-xvfb-run -s "-screen 0 1440x900x24" godot --path . --script res://tools/preview_world.gd -- cny-howlett 300 2600 --out /tmp/previews
+tools/sw_render.sh --script res://tools/preview_world.gd -- cny-howlett 300 2600 --out /tmp/previews
+tools/sw_render.sh --script res://tools/qc_shots.gd -- --out /tmp/qc-new --baseline /tmp/qc-old   # every map, frozen clock
 ```
 
+(`sw_render.sh` runs Godot under Xvfb on Mesa lavapipe and retries when lavapipe crashes; set
+`GODOT` to the Godot binary.)
+
 Sources: OpenStreetMap (© OpenStreetMap contributors, ODbL): roads by way of bikefree's ride graph, and
-building footprints; AWS Terrain Tiles (USGS 3DEP); USDA NAIP imagery (USGS The National Map); ESA
-WorldCover 2021 (CC BY 4.0); ambientCG materials (CC0). The attribution shows on the menu.
+building footprints; Overture Maps buildings where OSM has none (ODbL); AWS Terrain Tiles (USGS
+3DEP); USDA NAIP imagery (USGS The National Map); ESA WorldCover 2021 (CC BY 4.0); ambientCG
+materials (CC0). The attribution shows on the menu.
 
 ## Tests
 
@@ -102,9 +117,10 @@ CI runs the same on every push and pull request (`.github/workflows/test.yml`).
 | --- | --- |
 | `src/devices/` | Bluetooth: the hub, the trainer (FTMS), heart rate, Zwift Ride, the demo trainer |
 | `src/ride/` | Ride logic ported from bikefree: physics, session, workouts, GPX, recorder, FIT, pacer |
-| `src/app/` | Settings, profiles, saved rides (JSON files in the user data folder) |
-| `src/world/` | Map frame, ride graph (routes from bikefree's OSM graphs), baked roads |
-| `src/perf/frame_budget.gd` | 60 fps budget, MetalFX upscaling, the **I** overlay |
+| `src/app/` | Settings, profiles, saved rides (JSON files in the user data folder), the map registry |
+| `src/world/` | Map frame, ride graph, explore rides, baked roads, buildings, trees, grass, traffic, rider |
+| `src/ui/` | HUD widgets: power bar, minimap |
+| `src/perf/` | 60 fps budget, MetalFX upscaling, the **I** overlay; the benchmark |
 | `scenes/app/` | The app: menu, ride HUD, summary |
 | `scenes/world/` | The 3D ride world: Terrain3D, roads, Sky3D, rider, chase camera |
 | `scenes/spike/` | Build step 1: the Bluetooth spike |
@@ -121,7 +137,7 @@ Built with [Godot](https://godotengine.org) (MIT), [GDBLE](https://github.com/Fa
 [Godot Road Generator](https://github.com/TheDuckCow/godot-road-generator) (MIT) and
 [Sky3D](https://github.com/TokisanGames/Sky3D) (MIT). Device protocol code is ported from bikefree;
 Zwift Ride protocol details come from [BikeControl](https://github.com/jonasbark/swiftcontrol) (MIT).
-Map data: © OpenStreetMap contributors (ODbL); AWS Terrain Tiles (USGS 3DEP); USDA NAIP imagery;
+Map data: © OpenStreetMap contributors (ODbL); Overture Maps Foundation (ODbL); AWS Terrain Tiles (USGS 3DEP); USDA NAIP imagery;
 ESA WorldCover 2021 (© ESA WorldCover project, CC BY 4.0). Materials: [ambientCG](https://ambientcg.com) (CC0).
 .fit files are checked with Garmin's [FIT SDK](https://developer.garmin.com/fit/) (in tools only).
 Not affiliated with Zwift or Wahoo.
