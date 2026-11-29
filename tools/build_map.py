@@ -35,7 +35,7 @@ NAIP_URL = ('https://imagery.nationalmap.gov/arcgis/rest/services/USGSNAIPImager
             '?bbox={w},{s},{e},{n}&bboxSR=3857&imageSR=3857&size={W},{H}&format=jpg&compressionQuality=90'
             '&interpolation=RSP_BilinearInterpolation&f=image')
 NAIP_GROUND_M = 1.0   ## the imagery is fetched at about this ground resolution, then sampled onto the grid
-NAIP_MAX = 4000
+NAIP_MAX = 800      # px per request: the service is slow (~25 s for 512²) and its gateway times out (504) on big ones
 KY = 110540.0
 SHOULDER_M = 0.75   ## levelled beyond the road's edge on each side
 FALLOFF_M = 8.0     ## …then blended back to the natural ground over this
@@ -45,21 +45,9 @@ HOLE_INSET_M = 1.0  ## and is cut away (a Terrain3D hole) under the road more th
 UA = {'User-Agent': 'bikefree2-map-builder (github.com/mattserrao/bikefree2)'}
 
 
-def get(url, path):
-    if os.path.exists(path) and os.path.getsize(path) > 100:
-        return path
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    for attempt in range(4):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
-                data = r.read()
-            tmp = path + '.tmp'
-            open(tmp, 'wb').write(data)
-            os.replace(tmp, path)
-            return path
-        except Exception as err:   # (a flaky connection: try again, then give up loudly)
-            if attempt == 3: raise SystemExit(f'Download failed: {url}\n  {err}')
-            time.sleep(2 * (attempt + 1))
+def get(url, path, timeout=120):
+    """Download to a cache path once (retrying a flaky connection, then giving up loudly)."""
+    return dress_map.get(url, path, timeout)
 
 
 # ------------------------------------------------------------------ the graph and the route
@@ -143,7 +131,7 @@ def merc(lat, lon):
     return R * np.radians(lon), R * np.log(np.tan(np.pi / 4 + np.radians(lat) / 2))
 
 
-def naip(lats, lons, cache_key):
+def naip(lats, lons, cache_key, max_px=NAIP_MAX):
     """NAIP sampled at each grid cell (rows = lats, columns = lons), RGB.
 
     Requested in Web Mercator (the service's own frame, square metres-like pixels: asking for degrees makes
@@ -155,16 +143,22 @@ def naip(lats, lons, cache_key):
     res = NAIP_GROUND_M / math.cos(math.radians(float(lats.mean())))
     W, H = int(math.ceil((X1 - X0) / res)), int(math.ceil((Y1 - Y0) / res))
     mosaic = np.zeros((H, W, 3), dtype=np.uint8)
-    nx, ny = math.ceil(W / NAIP_MAX), math.ceil(H / NAIP_MAX)
+    nx, ny = math.ceil(W / max_px), math.ceil(H / max_px)
+    from concurrent.futures import ThreadPoolExecutor
+    jobs = []
     for j in range(ny):
         for i in range(nx):
             px0, px1 = i * W // nx, (i + 1) * W // nx
             py0, py1 = j * H // ny, (j + 1) * H // ny
             url = NAIP_URL.format(w=X0 + px0 * res, e=X0 + px1 * res, n=Y1 - py0 * res, s=Y1 - py1 * res, W=px1 - px0, H=py1 - py0)
-            p = get(url, os.path.join(CACHE, f'naipm-{cache_key}-{i}-{j}.jpg'))
-            img = Image.open(p).convert('RGB')
-            if img.size != (px1 - px0, py1 - py0): img = img.resize((px1 - px0, py1 - py0), Image.BILINEAR)
-            mosaic[py0:py1, px0:px1] = np.asarray(img)
+            name = f'naipm-{cache_key}-{i}-{j}.jpg' if max_px == 4000 else f'naipm-{cache_key}-{nx}x{ny}-{i}-{j}.jpg'   # (4000: the first maps' cache)
+            jobs.append((url, os.path.join(CACHE, name), px0, px1, py0, py1))
+    with ThreadPoolExecutor(4) as pool:   # a few at a time: each export takes the server a while
+        paths = list(pool.map(lambda jb: get(jb[0], jb[1], timeout=300), jobs))
+    for p, (_, _, px0, px1, py0, py1) in zip(paths, jobs):
+        img = Image.open(p).convert('RGB')
+        if img.size != (px1 - px0, py1 - py0): img = img.resize((px1 - px0, py1 - py0), Image.BILINEAR)
+        mosaic[py0:py1, px0:px1] = np.asarray(img)
     gx, _ = merc(np.full_like(lons, lats.mean()), lons)
     _, gy = merc(lats, np.full_like(lats, lons.mean()))
     fx = (gx - X0) / res - 0.5
@@ -178,6 +172,10 @@ def naip(lats, lons, cache_key):
 
 
 # ------------------------------------------------------------------ the ground under the roads
+GRASS_CLEAR_M = 1.2     # no grass blades nearer a road's edge (shoulder included) than this
+JUNCTION_FILL_M = 8.0   # the ground stays whole this far past a junction's widest road edge
+
+
 def level_roads(hm, roads, x0, z0, sp):
     """Level the ground to each road's ride height (bridges excepted), blended back over FALLOFF_M."""
     H, W = hm.shape
@@ -211,8 +209,25 @@ def level_roads(hm, roads, x0, z0, sp):
     t = t * t * (3 - 2 * t)
     out = hm.copy()
     out[near] = (road_h[near] - SINK_M) * (1 - t) + hm[near] * t
-    holes = (best < -(HOLE_INSET_M + sp)).astype(np.uint8)
-    return out, holes, best, int(near.sum())
+    holes = best < -(HOLE_INSET_M + sp)
+    # no holes round junctions: the trimmed road ends and the junction disc leave wedges the ground fills
+    ends = {}
+    for r in roads:
+        for p in (r['pts'][0], r['pts'][-1]):
+            k = (round(p[0] * 2), round(p[2] * 2))
+            ends.setdefault(k, [p, 0, 0.0])
+            ends[k][1] += 1
+            ends[k][2] = max(ends[k][2], r['width'] / 2 + SHOULDER_M)
+    for (p, n, hw) in ends.values():
+        if n < 2: continue
+        rad = hw + JUNCTION_FILL_M
+        ci, cj = (p[0] - x0) / sp, (p[2] - z0) / sp
+        i0, i1 = max(0, int(ci - rad / sp)), min(W, int(ci + rad / sp) + 2)
+        j0, j1 = max(0, int(cj - rad / sp)), min(H, int(cj + rad / sp) + 2)
+        if i0 >= i1 or j0 >= j1: continue
+        gi, gj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1))
+        holes[j0:j1, i0:i1] &= np.hypot((gi - ci) * sp, (gj - cj) * sp) > rad
+    return out, holes.astype(np.uint8), best, int(near.sum())
 
 
 # ------------------------------------------------------------------ main
@@ -239,8 +254,9 @@ def main():
     print(f'  heights {hm.min():.1f}–{hm.max():.1f} m ({time.time() - t:.1f} s)')
     bdir = os.path.join(mdir, 'build')
     os.makedirs(bdir, exist_ok=True)
+    open(os.path.join(bdir, '.gdignore'), 'w').close()   # a cache: Godot shouldn't import it
     t = time.time()
-    rgb = naip(lats, lons, args.map)
+    rgb = naip(lats, lons, args.map, int(cfg.get('naipMaxPx', NAIP_MAX)))
     Image.fromarray(rgb).save(os.path.join(bdir, 'naip.jpg'), quality=92)
     print(f'  imagery {W} × {H} ({time.time() - t:.1f} s)')
     # the roads: every edge with a sample inside the grid, in the map frame (y = the graph's ride height)
@@ -267,19 +283,30 @@ def main():
     names = {10: 'trees', 20: 'shrub', 30: 'grass', 40: 'crops', 50: 'built-up', 60: 'bare', 80: 'water', 90: 'wetland'}
     share = ', '.join(f'{names.get(int(c), c)} {100 * n_ / classes.size:.0f} %' for c, n_ in zip(*np.unique(classes, return_counts=True)) if n_ / classes.size >= 0.005)
     print(f'  land cover (ESA WorldCover 10 m): {share} ({time.time() - t:.1f} s)')
+    t = time.time()
+    flat, water, wet = dress_map.water_bodies(classes, flat, road_dist, x0, z0, sp)
+    flat.astype('<f4').tofile(os.path.join(bdir, 'height.f32'))
+    print(f'  water: {len(water)} bodies, {int(wet.sum() * sp * sp / 1e4)} ha, {sum(len(b["quads"]) for b in water)} quads ({time.time() - t:.1f} s)')
     weights = dress_map.ground_weights(classes, rgb, road_dist, 6.0, sp)
-    dress_map.control_map(weights, holes).astype('<u4').tofile(os.path.join(bdir, 'control.u32'))
     Image.fromarray((dress_map.colour_map(rgb, weights, road_dist) * 255 + 0.5).astype(np.uint8)).save(os.path.join(bdir, 'color.png'))
     t = time.time()
-    blds, bmask = dress_map.buildings(frame, x0, z0, x1, z1, flat, sp, args.map)
-    print(f'  buildings (OpenStreetMap): {len(blds)}, {sum(b["roof"] == "gable" for b in blds)} with gable roofs ({time.time() - t:.1f} s)')
+    ov = dress_map.overture_buildings(frame, x0, z0, x1, z1, args.map) if cfg.get('overture', True) else []
+    blds, bmask = dress_map.buildings(frame, x0, z0, x1, z1, flat, sp, args.map, overture=ov)
+    print(f'  buildings (OpenStreetMap, then Overture where it has none): {len(blds)} ({sum(str(b["id"]).startswith("ov-") for b in blds)} Overture), {sum(b["roof"] == "gable" for b in blds)} gable, {sum(b["roof"] in ("hip", "pyramid") for b in blds)} hipped roofs ({time.time() - t:.1f} s)')
+    # no grass blades (the control map's navigation bit) on the roads and their shoulders, in water, in buildings
+    no_grass = (road_dist < GRASS_CLEAR_M) | wet | bmask
+    dress_map.control_map(weights, holes, no_grass).astype('<u4').tofile(os.path.join(bdir, 'control.u32'))
     t = time.time()
     trees = dress_map.place_trees(classes, rgb, flat, road_dist, bmask, x0, z0, sp)
     trees.astype('<f4').tofile(os.path.join(bdir, 'trees.f32'))
     counts = np.bincount(trees[:, 5].astype(int), minlength=len(dress_map.SPECIES))
     print(f'  trees: {len(trees)} (' + ', '.join(f'{n_} {dress_map.SPECIES[k]}' for k, n_ in enumerate(counts)) + f') ({time.time() - t:.1f} s)')
-    area.update(buildings=blds, species=dress_map.SPECIES, ground=dress_map.GROUND,
-                attribution=area['attribution'] + '; land cover: ESA WorldCover 2021 (CC BY 4.0)')
+    bridges = json.load(open(os.path.join(ROOT, cfg['bridges'])))['bridges'] if cfg.get('bridges') else None
+    beams = dress_map.bridge_beams(roads, flat, x0, z0, sp, frame, bridges)
+    print(f'  bridges: {sum(len(r["bridges"]) for r in roads)} bridged stretches, {len(bridges or [])} named, {len(beams)} beams')
+    area.update(beams=[[round(float(v), 3) for v in b] for b in beams], traffic=bool(cfg.get('traffic', True)), crowds=bool(cfg.get('crowds', False)))
+    area.update(water=water, buildings=blds, species=dress_map.SPECIES, ground=dress_map.GROUND,
+                attribution=area['attribution'] + '; land cover: ESA WorldCover 2021 (CC BY 4.0)' + ('; buildings also: Overture Maps Foundation (ODbL)' if ov else ''))
     json.dump(area, open(os.path.join(bdir, 'area.json'), 'w'))
     print(f'  {len(roads)} roads, {km:.1f} km → maps/{args.map}/build/')
 

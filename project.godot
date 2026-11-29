@@ -38,3 +38,14 @@ anti_aliasing/quality/msaa_3d=0
 ; universal binary). Apple Silicon reads ASTC; S3TC/BPTC covers the Intel half.
 textures/vram_compression/import_etc2_astc=true
 textures/vram_compression/import_s3tc_bptc=true
+
+[shader_globals]
+
+world_time={
+"type": "float",
+"value": 0.0
+}
+rider_camera={
+"type": "vec3",
+"value": Vector3(0, 0, 0)
+}

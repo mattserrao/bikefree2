@@ -1,0 +1,14 @@
+{
+  "id": "pgh-three-rivers",
+  "name": "Three Rivers, Pittsburgh PA",
+  "region": "Pittsburgh",
+  "note": "The first city map (open item 13): bikefree's Three Rivers Loop, downtown and both shores, with its bridges. Graph and bridges from bikefree c5acdda (routes/cities/pgh.json, pgh-bridges.json).",
+  "graph": "maps/source/pgh.graph.json",
+  "bridges": "maps/source/pgh-bridges.json",
+  "preset": "pgh-three-rivers",
+  "traffic": true,
+  "crowds": true,
+  "marginM": 600,
+  "spacingM": 2,
+  "regionSize": 1024
+}

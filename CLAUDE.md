@@ -16,6 +16,9 @@
   with `test_*(t)` methods using `t.eq()` / `t.ok()`.
 - **Maps:** `tools/build_map.py --map <id>` then `tools/import_map.gd -- <id>` (x86_64 Linux or the Mac;
   Terrain3D has no Linux arm64 library). `maps/*/build/` is a cache, not committed. Check a map's look
-  and its draw calls with `tools/preview_world.gd` under `xvfb-run` (lavapipe; Metal is what counts).
+  and its draw calls with `tools/sw_render.sh --script res://tools/preview_world.gd -- <id> <metres>`,
+  and every map against a baseline with `tools/qc_shots.gd` (lavapipe; it crashes now and then and the
+  wrapper retries; Metal is what counts).
+- **Time in shaders:** use the `world_time` global, not `TIME`, so QC shots can freeze it.
 - **No bike?** The demo trainer (`src/devices/demo_trainer.gd`) rides for you; tests use it too.
 - **Style:** GDScript with static types where the type is known; tabs; short doc comments (`##`).

@@ -1,6 +1,7 @@
 shader_type spatial;
 render_mode cull_disabled;
 #include "res://scenes/world/trees/tree_lod.gdshaderinc"
+global uniform float world_time;   // seconds, from RideWorld (frozen for QC shots)
 
 // Leaf cards: alpha-cut, normals from the crown's centre (so a crown lights as one rounded mass), light
 // through the leaves from behind, a little colour per tree (INSTANCE_CUSTOM.y) and a slow sway.
@@ -18,7 +19,7 @@ void vertex() {
 	} else {
 		tree_var = INSTANCE_CUSTOM.y;
 		vec3 o = MODEL_MATRIX[3].xyz;
-		float t = TIME * 0.9 + o.x * 0.13 + o.z * 0.11;
+		float t = world_time * 0.9 + o.x * 0.13 + o.z * 0.11;
 		VERTEX.xz += vec2(sin(t), cos(t * 0.8)) * sway * max(0.0, VERTEX.y) / 18.0;
 	}
 }

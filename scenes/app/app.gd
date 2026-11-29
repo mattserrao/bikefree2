@@ -5,7 +5,6 @@ extends Node
 ## Keys while riding: ← → shift, ↑ ↓ grade (free ride) or workout intensity, Space pause,
 ## L lap, Tab skip a workout step, Esc finish. I shows the frame-budget overlay.
 
-const MAP_ID := "cny-howlett"
 const SNAPSHOT_S := 15.0
 const BG := Color(0.07, 0.08, 0.1, 0.86)
 const ACCENT := Color(1.0, 0.55, 0.15)
@@ -39,18 +38,23 @@ var _rides_box: VBoxContainer
 var _last_ride := {}
 var _snapshot_left := SNAPSHOT_S
 var _bar: ProgressBar
+var _bench: Bench
+var _net: NetRide              ## the endless ride, when exploring
+var _maps: Array[Dictionary] = []    ## MapRegistry.list()
+var _map := {}                 ## the map being ridden
+var _attr: Label               ## the map's data credits
+var _power_bar: PowerBar
+var _minimap: Minimap
+var _minimap_route: RideRoute  ## what the minimap shows
+var _minimap_len := 0.0
+var _ftp_new := 0              ## an FTP test's result, waiting to be saved
 
 
 func _ready() -> void:
 	settings = Settings.load_from()
 	profiles = Profiles.new(Profiles.PATH, settings.rider_kg, settings.ftp)
 	_apply_profile()
-	graph = RideGraph.load_file("res://maps/source/cny.graph.json")
-	world = RideWorld.new()
-	world.name = "World"
-	add_child(world)
-	if world.load_map(MAP_ID):
-		scenery = graph.preset_route(world.world.preset)
+	_load_map(str(settings.get("map_id", "")))
 	_make_devices()
 	session = Session.new()
 	session.name = "Session"
@@ -58,6 +62,7 @@ func _ready() -> void:
 	session.setup(trainer, settings, bars, hr)
 	session.log_fn = func(_who: String, text: String, level: String) -> void: _say(text, level)
 	session.auto_start = false
+	session.on_turn = func(dir: int) -> void: _turn(dir)
 	session.workout_finished.connect(func() -> void: _say("Workout complete. Shifting is back to normal.", "ok"))
 	session.route_lapped.connect(func() -> void: _say("Lap %d" % session.route_lap(), "ok"))
 	_build_ui()
@@ -69,6 +74,10 @@ func _ready() -> void:
 	if not store.get_current().is_empty():
 		_recover.visible = true
 	_smoke_test()
+	var args := OS.get_cmdline_user_args()
+	var b := args.find("--bench")
+	if b >= 0:
+		_run_bench(args[b + 1].to_float() if args.size() > b + 1 else 10.0, true)
 
 
 ## For checking the app without a bike or a screen: `-- --smoke <seconds> <png>` rides the selected
@@ -232,9 +241,17 @@ func _start_ride() -> void:
 	profiles.update(profiles.active().id, {weight_kg = settings.rider_kg, ftp = settings.ftp})
 	Settings.save_to(settings)
 	session.gear = settings.start_gear
+	_net = null
+	session.pacer.watts = Pacer.WATTS[_pickers.pacer.selected - 1] if _pickers.pacer.selected > 0 else 0.0
 	match c.kind:
 		"route":
 			session.set_route(graph.preset_route(c.id))
+		"explore":
+			var first: String = graph.preset(world.world.preset).path[0]
+			var gr: Dictionary = world.world.grid
+			var bounds := Rect2(gr.x0 + 150.0, gr.z0 + 150.0, gr.width * gr.spacing - 300.0, gr.height * gr.spacing - 300.0)
+			_net = NetRide.start(graph, first.substr(0, first.length() - 1), first.ends_with("+"), bounds, world.projection)
+			session.set_route(_net.route)
 		"gpx":
 			var g := Gpx.parse_gpx(FileAccess.get_file_as_string(c.id))
 			session.set_route(Gpx.build_route(g.points, g.name))
@@ -249,6 +266,55 @@ func _start_ride() -> void:
 	_snapshot_left = SNAPSHOT_S
 	_show_hud()
 	_say("Pedal to start: %s." % c.label, "ok")
+
+
+## Load a map (MapRegistry id; the first map if it's gone): its ride graph, its world, its scenery route.
+func _load_map(id: String) -> void:
+	_maps = MapRegistry.list()
+	_map = MapRegistry.pick(id)
+	if world != null:
+		world.queue_free()
+		remove_child(world)
+	world = RideWorld.new()
+	world.name = "World"
+	add_child(world)
+	move_child(world, 0)
+	scenery = null
+	if _map.is_empty():
+		_say("No maps built: run tools/build_map.py and tools/import_map.gd.", "error")
+		graph = RideGraph.new()
+		return
+	graph = RideGraph.load_file(_map.graph)
+	if world.load_map(_map.id):
+		scenery = graph.preset_route(world.world.preset)
+		world.add_traffic(graph)
+	settings.map_id = _map.id
+	if _attr != null:
+		_attr.text = world.attribution()
+	if _minimap != null and world.projection != null:
+		_minimap.set_roads(graph, world.projection)
+		_minimap_route = null
+
+
+## What to ride on this map: free ride and workouts roll through its scenery, its route, exploring its
+## roads, and the GPX demo.
+func _fill_choices() -> void:
+	var place: String = _map.get("region", "") if _map.get("region", "") != "" else str(_map.get("name", ""))
+	var route_name: String = world.world.get("route", "the map's route") if world.world != null else ""
+	_choices = [{label = "Free ride (%s scenery)" % route_name, kind = "free", id = ""}]
+	for pr in graph.presets():
+		if pr.id == world.world.get("preset", ""):
+			_choices.append({label = "Route: %s, %s · %.1f km, %d m climb" % [pr.name, place, pr.lengthM / 1000.0, pr.climbM], kind = "route", id = pr.id})
+	if scenery != null:
+		_choices.append({label = "Explore %s: endless, turn at junctions (A / W / D)" % place, kind = "explore", id = ""})
+	_choices.append({label = "Route: Demo hills (GPX)", kind = "gpx", id = "res://routes/demo-hills.gpx"})
+	for b in Workout.BUILT_IN:
+		var w := Workout.built_in(b.id)
+		_choices.append({label = "Workout: %s · %d min" % [w.name, roundi(w.duration / 60.0)], kind = "workout", id = b.id})
+	_ride_pick.clear()
+	for c in _choices:
+		_ride_pick.add_item(c.label)
+	_ride_pick.select(1 if _choices.size() > 1 else 0)
 
 
 func _finish_ride() -> void:
@@ -306,6 +372,30 @@ func _export_fit(ride: Dictionary) -> String:
 	return path
 
 
+## Ride the map's route on the demo trainer for `minutes`, logging every frame (Bench). From the menu,
+## or `-- --bench <minutes>` on the command line (then it quits when done).
+func _run_bench(minutes: float, quit_after := false) -> void:
+	_use_demo(true)
+	for i in _choices.size():
+		if _choices[i].kind == "route":
+			_ride_pick.select(i)
+			break
+	_start_ride()
+	var bench := Bench.new()
+	bench.name = "Bench"
+	add_child(bench)
+	bench.start(minutes, "%s on the demo trainer, %d min" % [_choices[_ride_pick.selected].label, roundi(minutes)])
+	_say("Benchmark running for %d minutes. Esc ends it early; the report goes to ~/Downloads/bikefree2/." % roundi(minutes), "ok")
+	bench.finished.connect(func(report: String) -> void:
+		_say(report.get_slice("\n", 3), "ok")
+		bench.queue_free()
+		if quit_after:
+			get_tree().quit()
+		else:
+			_finish_ride())
+	_bench = bench
+
+
 func _recover_ride() -> void:
 	var cur := store.get_current()
 	if cur.is_empty():
@@ -317,11 +407,32 @@ func _recover_ride() -> void:
 	_fill_rides()
 
 
+## Steer the endless ride at the next junction: -1 left, 0 straight on, 1 right.
+func _turn(dir: int) -> void:
+	if _net != null:
+		_net.choose(dir, session.route_pos())
+
+
 func _process(delta: float) -> void:
+	if _net != null and session.route == _net.route:
+		_net.extend(session.route_pos())
 	if world != null and scenery != null:
-		var r: RideRoute = session.route if session.mode == "route" and session.route != null and session.route.source.get("map") == "cny" else scenery
-		var pos := session.route_pos() if r == session.route else fposmod(session.distance_m, scenery.total)
-		world.update_ride(r, pos, session.speed_mps, delta)
+		var on_map: bool = session.mode == "route" and session.route != null and session.route.source.get("map") == graph.json.id
+		var r: RideRoute = session.route if on_map else scenery
+		var pos := session.route_pos() if on_map else fposmod(session.distance_m, scenery.total)
+		world.update_ride(r, pos, session.speed_mps, delta, session.cadence)
+		var gap := session.pacer_gap()
+		world.update_pacer(r if on_map else null, session.pacer_pos() if on_map and not is_nan(gap) else NAN, session.pacer.speed, session.pacer.cadence(), delta)
+		if _minimap != null and _hud.visible:
+			if _minimap_route != r or (r == session.route and _net != null and r.total != _minimap_len):
+				_minimap_route = r
+				_minimap_len = r.total
+				_minimap.set_route(r, world.projection)
+			var fwd := -world.rider.global_basis.z
+			var pacer_xz := Vector2(NAN, NAN)
+			if world.pacer.visible:
+				pacer_xz = Vector2(world.pacer.global_position.x, world.pacer.global_position.z)
+			_minimap.set_rider(Vector2(world.rider.global_position.x, world.rider.global_position.z), atan2(fwd.x, -fwd.z), pacer_xz)
 	if _hud.visible:
 		_update_hud()
 		if session.running:
@@ -347,10 +458,19 @@ func _unhandled_input(event: InputEvent) -> void:
 			session.toggle()
 		KEY_L:
 			session.lap()
+		KEY_A:
+			_turn(-1)
+		KEY_W:
+			_turn(0)
+		KEY_D:
+			_turn(1)
 		KEY_TAB:
 			session.skip_segment()
 		KEY_ESCAPE:
-			_finish_ride()
+			if is_instance_valid(_bench):
+				_bench.stop()
+			else:
+				_finish_ride()
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -389,6 +509,12 @@ func _weight_kg() -> float:
 func _update_hud() -> void:
 	var s := session
 	_labels.power.text = "%d" % roundi(s.power3s())
+	var tgt_w := -1.0
+	if s.mode == "workout" and not s.workout.is_empty() and not s.workout_done:
+		tgt_w = s.workout_target()
+	elif not s.target.is_empty() and s.target.mode == "ERG":
+		tgt_w = s.target.value
+	_power_bar.set_power(s.power3s(), settings.ftp, tgt_w)
 	_labels.cadence.text = "%d" % roundi(s.cadence)
 	_labels.speed.text = _speed(s.speed_mps)
 	_labels.hr.text = "%d" % s.hr if s.hr > 0 else "–"
@@ -414,11 +540,25 @@ func _update_hud() -> void:
 				line += "  ·  intensity %d %%" % roundi(s.workout_bias * 100)
 			_bar.visible = true
 			_bar.value = s.workout_t / s.workout.duration * 100.0
+	elif s.mode == "route" and _net != null and s.route == _net.route:
+		line = "Exploring"
+		var j := _net.next_junction(s.route_pos())
+		if not j.is_empty():
+			var opts := PackedStringArray()
+			for i in j.options.size():
+				var o: Dictionary = j.options[i]
+				var arrow: String = {-1: "←", 0: "↑", 1: "→"}[int(o.dir)]
+				var t := "%s %s" % [arrow, o.name if o.name != "" else "path"]
+				opts.append("[%s]" % t if i == j.picked else t)
+			line += "  ·  in %s: %s   (A / W / D to turn)" % [_dist(j.at - s.route_pos()), "  ".join(opts)]
 	elif s.mode == "route" and s.route != null:
 		line = "%s  ·  lap %d  ·  %s to go  ·  %s still to climb" % [s.route.name, s.route_lap(), _dist(s.route_lap_to_go()), _height(s.route.ascent_remaining(s.route_pos()))]
 		_bar.visible = true
 		_bar.value = fmod(s.route_ridden(), s.route.total) / s.route.total * 100.0
-	else:
+	if s.mode == "route" and not is_nan(s.pacer_gap()):
+		var gap := s.pacer_gap()
+		line += "  ·  pacer %s %s" % [_dist(absf(gap)) if absf(gap) >= 1000.0 else ("%d m" % roundi(absf(gap)) if _metric() else "%d ft" % roundi(absf(gap) * 3.28084)), "ahead" if gap > 0 else "behind"]
+	if s.mode == "free":
 		line = "Free ride  ·  ↑ ↓ change the grade"
 	_labels.line.text = "%s   ·   %s" % [state, line]
 
@@ -450,7 +590,32 @@ func _show_summary() -> void:
 		if s.avg_hr != null:
 			text += "Average heart rate  %d bpm\n" % roundi(s.avg_hr)
 		text += "Work  %d kJ\n" % roundi(s.kj)
+	# an FTP test: the new FTP from the 20-minute all-out step, if it was ridden through
+	_ftp_new = 0
+	if session.workout.get("ftp_test", false):
+		for lp in r.get("laps", []):
+			if String(lp.get("label", "")).begins_with("FTP test"):
+				var sum := Recorder.summarize(r.samples, lp.start_idx, lp.end_idx, lp.start_t, lp.end_t)
+				if sum.timer_s >= 1140:
+					_ftp_new = Workout.ftp_from_twenty_minutes(sum.avg_power)
+					text += "\n[b]FTP test:[/b] 20 minutes at %d W → new FTP [b]%d W[/b] (was %d W)\n" % [roundi(sum.avg_power), _ftp_new, settings.ftp]
+				else:
+					text += "\nFTP test: the 20-minute effort wasn't finished (%s of 20:00), so no new FTP.\n" % _clock(sum.timer_s)
+	_labels.save_ftp.visible = _ftp_new > 0
+	if _ftp_new > 0:
+		_labels.save_ftp.text = "Save FTP %d W" % _ftp_new
 	_labels.summary.text = text
+
+
+func _save_ftp() -> void:
+	if _ftp_new <= 0:
+		return
+	settings.ftp = _ftp_new
+	_labels.ftp.value = _ftp_new
+	profiles.update(profiles.active().id, {ftp = _ftp_new})
+	Settings.save_to(settings)
+	_labels.save_ftp.visible = false
+	_say("FTP saved: %d W." % _ftp_new, "ok")
 
 
 func _fill_rides() -> void:
@@ -571,22 +736,24 @@ func _build_menu() -> void:
 	_labels.demo = demo_btn
 
 	_label(v, "Ride", 20)
-	_choices = [{label = "Free ride (Howlett Hill scenery)", kind = "free", id = ""}]
-	for pr in graph.presets():
-		if pr.id == world.world.get("preset", ""):
-			_choices.append({label = "Route: %s, CNY · %.1f km, %d m climb" % [pr.name, pr.lengthM / 1000.0, pr.climbM], kind = "route", id = pr.id})
-	_choices.append({label = "Route: Demo hills (GPX)", kind = "gpx", id = "res://routes/demo-hills.gpx"})
-	for b in Workout.BUILT_IN:
-		var w := Workout.built_in(b.id)
-		_choices.append({label = "Workout: %s · %d min" % [w.name, roundi(w.duration / 60.0)], kind = "workout", id = b.id})
+	var mrow := _row(v, "Map")
+	_pickers.map = _option(mrow, _maps.map(func(m) -> String: return m.name), maxi(0, _maps.find(_map)))
+	_pickers.map.custom_minimum_size.x = 420
+	_pickers.map.item_selected.connect(func(i: int) -> void:
+		if _maps[i].id != _map.get("id", ""):
+			_load_map(_maps[i].id)
+			_fill_choices())
 	var rrow := _row(v, "What to ride")
-	_ride_pick = _option(rrow, _choices.map(func(c) -> String: return c.label), 1 if _choices.size() > 1 else 0)
+	_ride_pick = _option(rrow, [], 0)
 	_ride_pick.custom_minimum_size.x = 420
+	_fill_choices()
 
 	var srow := _row(v, "Shifting")
 	_pickers.shift = _option(srow, ["ERG (virtual gears)", "SIM (trainer grade)"], 0 if settings.shift_mode == "erg" else 1)
 	var hrow := _row(v, "Hill feel")
 	_pickers.hill = _option(hrow, BikePhysics.HILL_FEEL_OPTIONS.map(func(x) -> String: return "%d %%" % x), maxi(0, BikePhysics.HILL_FEEL_OPTIONS.find(int(settings.hill_feel))))
+	var prow := _row(v, "Pacer (routes)")
+	_pickers.pacer = _option(prow, ["Off"] + Pacer.WATTS.map(func(w) -> String: return "%d W" % w), 0)
 	var urow := _row(v, "Units")
 	_pickers.units = _option(urow, ["Miles, pounds", "Kilometres, kilograms"], 1 if _metric() else 0)
 	var wrow := _row(v, "Weight / FTP")
@@ -619,6 +786,15 @@ func _build_menu() -> void:
 	go.custom_minimum_size = Vector2(0, 48)
 	go.pressed.connect(_start_ride)
 	v.add_child(go)
+	var brow := HBoxContainer.new()
+	brow.add_theme_constant_override("separation", 10)
+	v.add_child(brow)
+	_label(brow, "60 fps check:", 15, Color(1, 1, 1, 0.75))
+	for m in [5, 60]:
+		var bb := Button.new()
+		bb.text = "Benchmark %d min" % m
+		bb.pressed.connect(_run_bench.bind(float(m)))
+		brow.add_child(bb)
 	_recover = Button.new()
 	_recover.text = "Recover the last ride (it didn't finish)"
 	_recover.visible = false
@@ -637,8 +813,8 @@ func _build_menu() -> void:
 	_log.scroll_following = true
 	_log.custom_minimum_size = Vector2(620, 280)
 	lp.add_child(_log)
-	var attr := _label(_menu, world.attribution(), 12, Color(1, 1, 1, 0.7))
-	attr.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 12)
+	_attr = _label(_menu, world.attribution(), 12, Color(1, 1, 1, 0.7))
+	_attr.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_LEFT, Control.PRESET_MODE_MINSIZE, 12)
 
 
 func _tile(parent: Node, key: String, unit: String) -> void:
@@ -664,6 +840,21 @@ func _build_hud() -> void:
 	_tile(top, "cadence", "rpm")
 	_tile(top, "hr", "bpm")
 	_tile(top, "speed", "speed")
+	_power_bar = PowerBar.new()
+	_power_bar.position = Vector2(20, 122)
+	_power_bar.size = Vector2(554, 14)
+	_power_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_power_bar)
+	_minimap = Minimap.new()
+	_minimap.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
+	_minimap.offset_left = -238
+	_minimap.offset_right = -18
+	_minimap.offset_top = -370
+	_minimap.offset_bottom = -150   # above the bottom panel
+	_minimap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud.add_child(_minimap)
+	if world.projection != null:
+		_minimap.set_roads(graph, world.projection)
 	var right := HBoxContainer.new()
 	right.add_theme_constant_override("separation", 10)
 	right.set_anchors_and_offsets_preset(Control.PRESET_TOP_RIGHT, Control.PRESET_MODE_MINSIZE, 18)
@@ -715,9 +906,12 @@ func _build_summary() -> void:
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 10)
 	v.add_child(row)
-	for b in [["Save and export .fit", _save_and_export], ["Keep riding", _resume], ["Discard", _discard]]:
+	for b in [["Save and export .fit", _save_and_export], ["Keep riding", _resume], ["Discard", _discard], ["Save FTP", _save_ftp]]:
 		var btn := Button.new()
 		btn.text = b[0]
 		btn.custom_minimum_size.y = 40
 		btn.pressed.connect(b[1])
 		row.add_child(btn)
+		if b[0] == "Save FTP":
+			btn.visible = false
+			_labels.save_ftp = btn

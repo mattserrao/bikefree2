@@ -92,8 +92,14 @@ Each step ends with something you can ride, and its gate includes the frame budg
 - [x] Headless, the step's gate as far as it goes without a bike: Quick Spin 20 ridden end to end on the
       demo trainer (`tests/test_ride_end_to_end.gd`); its .fit reads cleanly in Garmin's FIT SDK
       (`tools/check_fit.mjs`, also in CI): 1264 records, 10 laps, 1264 s, 9.96 km, avg 130 W
-- [ ] Not ported yet: network routes (turning at junctions), scenery routes behind free rides on other
-      maps, endless courses, the FTP-test result screen, the pacer on screen
+- [x] Explore (endless, `src/world/net_ride.gd`): the route grows 800 m ahead from the map's graph; A / W / D
+      (or the Zwift Ride's left/right) pick the turn at the next junction, shown on the HUD
+- [x] Maps (`src/app/map_registry.gd`): every built `maps/<id>/`; the menu's Map picker; free rides and
+      workouts roll through the chosen map's route
+- [x] Pacer on screen (a second rider, orange) at a chosen power on routes, its gap on the HUD
+- [x] FTP test result: 95 % of the 20-minute effort, with a button to save it as the new FTP
+- [x] Benchmark (`src/perf/bench.gd`): 5 or 60 minutes on the demo trainer from the menu or `--bench <min>`,
+      a CSV per second and a PASS/FAIL report in ~/Downloads/bikefree2
 - **Gate:** a built-in workout ridden end to end; the FIT file uploads to Strava with correct data.
   *(Left: ride one on the bike, upload the file to Strava.)*
 
@@ -138,20 +144,46 @@ Each step ends with something you can ride, and its gate includes the frame budg
 - [x] Budget, counted on a software renderer along Howlett Hill (forest, suburb, the mall): 234–321 draw
       calls, 0.86–1.59M triangles (budget 600 / 2M). Densest at the start, in forest
 - [ ] 60 fps sustained for 60 minutes on the M4 Air
-- [ ] Not yet: OSM2World for buildings with tagged roof shapes, Overture footprints where OSM has none,
-      water, wind on far trees, grass on the ground close up
+- [x] Roofs: OSM's `roof:shape` honoured (gabled, hipped, pyramidal; flat), else houses gabled or (a fifth)
+      hipped, pyramid where square. OSM2World not needed for these shapes
+- [x] Overture Maps footprints where OSM has none (`overture_buildings`, DuckDB over S3, cached)
+- [x] Water: WorldCover water as level bodies, the ground carved under them, a depth-faded shader
+- [x] Wind on far trees (the impostors sway like the near crowns); far trees are one camera-facing card
+      (−260k triangles at the forest start)
+- [x] Grass blades round the rider (`src/world/grass_field.gd`): one MultiMesh, ~110k triangles, a chunk
+      filled at a time; never on roads, water or buildings (the control map's navigation bit)
+- [x] Fixed: junction discs were dropped in the bake (unindexed mesh into an indexed one); the ground is
+      no longer cut away round junctions; NAIP's violet shadows are taken out of the colour map
 - **Gate:** under 600 draw calls / 2M triangles (on the software count), 60 fps sustained for 60 minutes
   (to measure on the Air).
 
 ### 5 — City scale
-- [ ] PGH or NYC Central Park: dense junctions, landmarks, traffic and crowds on Road Generator lanes
+- [x] `maps/pgh-three-rivers/`: bikefree's Three Rivers Loop (13.1 km), 5.9 × 3.1 km of downtown, the
+      shores and Mt Washington; 1,305 roads (207 km), 765 junctions, 13,273 buildings, 15 water bodies
+      (the three rivers), 44 bridged stretches with decks, parapets and piers, and the 27 named bridges'
+      superstructures from bikefree's pgh-bridges.json (sister suspension, arches, trusses; their colours)
+- [x] Traffic and crowds (`src/world/traffic.gd`): 48 cars on the right-hand lanes turning at random at
+      junctions, 140 people walking the sidewalks (city maps), kept round the rider; 2 draws, ~12k triangles
+- [x] Software counts along the loop: 224–372 draw calls, 0.58–1.17M triangles
+- [x] No hitch from the scripts (`tools/hitch_check.gd`, 3 min at 36 km/h): world update mean 0.69 ms,
+      99th 1.46 ms, worst 2.6 ms in PGH (0.25 / 0.97 / 2.8 ms in CNY). Traffic was the hitch (93 ms) until
+      its respawn stopped scanning every road
+- [x] One-lane roads (paths, alleys) were laid half a lane left of their line; centred now
+- [ ] On the Air: the benchmark on both maps (the GPU's share of a hitch)
 - **Gate:** no hitch crossing areas.
 
 ### 6 — Rider, pacer, HUD
-- [ ] MPFB 2 rider with cadence-driven pedalling; pacer; minimap; power bar
+- [x] Rider (`src/world/rider_model.gd`): one skinned body (a bone per part) on a bike, pedalling at the
+      rider's cadence (two-bone IK), wheels rolling; 4 draws. Stands in for MPFB 2, keeping its part names
+- [x] Pacer (the same rig in orange), minimap (heading up, the map's roads, the route, the pacer), power
+      bar (zone colours to 150 % FTP, the ERG / workout target marked)
+- [ ] MPFB 2 body (needs Blender with the MPFB add-on: on the Mac)
 
 ### 7 — QC and guard tools
-- [ ] Frozen-clock shots of every map (Godot Movie Maker mode) so rebuilds stay checked
+- [x] Frozen-clock shots of every map (`tools/qc_shots.gd`): the same spots, light and clock (the
+      `world_time` shader global stands still), draw calls and triangles per shot; `--baseline` compares
+      picture by picture and fails a shot when over 2 % of its pixels moved
+- [x] Software renderer wrapper (`tools/sw_render.sh`) retries lavapipe's crash (see Risks)
 
 ## Risks to watch
 
@@ -160,7 +192,7 @@ Each step ends with something you can ride, and its gate includes the frame budg
 | BLE in Godot on macOS (GDBLE is small; no auto-reconnect) | Step 1 on the M4 Air |
 | Editor lacks Bluetooth permission | Step 1: Play vs exported app |
 | Road Generator is pre-1.0 | Used at build time only (baked to meshes). Slow to build (CNY's 208 roads: 18 s); a PGH area import in step 5, measured early |
-| Software preview crashes | `tools/preview_world.gd` under Mesa lavapipe can crash in llvmpipe's JIT at some views; Metal is what counts |
+| Software preview crashes | Lavapipe (Mesa 25.2, LLVM 20) segfaults now and then on an `llvmpipe-N` thread inside JIT'd fragment-shader code: a per-lane gather at a 32-bit offset that wrapped negative (rax 0x3fff8b40: −119,552 bytes), i.e. a texel read just outside an image with no bounds check, which Godot doesn't ask for (robustImageAccess). Not GDBLE, not our scripts, not on Metal. `tools/sw_render.sh` retries; previews and QC shots resume |
 | Plugin versions drift from Godot | The pins above; CI's plugin smoke test |
 | Map size: Terrain3D tops out at 65.5 × 65.5 km | Size each map; load by region |
 | Licences: OSM/Overture ODbL, OSM2World LGPL, MPFB GPL (output CC0) | Credits screen; LGPL/GPL tools stay in the build, not the app |

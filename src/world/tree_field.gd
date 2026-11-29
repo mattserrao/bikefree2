@@ -3,7 +3,7 @@ extends Node3D
 ## A map's trees on screen (build step 4). Three distances, each a MultiMesh:
 ##   near (LOD0, under NEAR_M): each species' detailed tree, with shadows;
 ##   middle (LOD1, to MID_M): each species' light tree;
-##   far (impostors, to FAR_M): two crossed cards from the atlas, every species in one MultiMesh per
+##   far (impostors, to FAR_M): a card from the atlas turned to the camera, every species in one MultiMesh per
 ##   IMPOSTOR_TILE_M tile, built once.
 ## Near and middle hold only the trees round the rider, in four quadrants each (frustum-culled apart),
 ## refilled from the map's 64 m bins when the rider has moved REFILL_M. The shaders cross-fade the distances (dithered) by the global
@@ -27,8 +27,7 @@ var _centre := Vector3(INF, 0, INF)
 func setup(p_trees: MapTrees, p_species: Array[TreeSpecies]) -> void:
 	trees = p_trees
 	species = p_species
-	if not RenderingServer.global_shader_parameter_get_list().has(&"rider_camera"):
-		RenderingServer.global_shader_parameter_add(&"rider_camera", RenderingServer.GLOBAL_VAR_TYPE_VEC3, Vector3.ZERO)
+	# `rider_camera` is a shader global declared in project.godot ([shader_globals])
 	var bark_tex: Texture2D = load("res://maps/common/bark_albedo.png")
 	var bark_nrm: Texture2D = load("res://maps/common/bark_normal_r.png")
 	for t in species:
@@ -78,7 +77,7 @@ func _make_impostors() -> void:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var x := 0.51 * h
-	for axis in [Vector3.RIGHT, Vector3.BACK]:
+	for axis in [Vector3.RIGHT]:   # one card, turned to the camera by the shader
 		var n: Vector3 = axis.cross(Vector3.UP)
 		var c := [[-x, -0.01 * h, 0.0, 1.0], [x, -0.01 * h, 1.0, 1.0], [x, 1.01 * h, 1.0, 0.0], [-x, 1.01 * h, 0.0, 0.0]]
 		for k in [0, 1, 2, 0, 2, 3]:

@@ -17,22 +17,32 @@ const CAM_LOOK_UP := -0.4
 const CAM_FOV := 58.0
 const CAM_GROUND := 1.6       ## never closer to the ground than this
 const LANE_M := 1.6           ## ride this far right of the road's centre line
-const WHEEL_R := 0.336
 
 var world := {}
 var projection: MapProjection
 var terrain: Node3D
 var sky: Node
 var camera: Camera3D
-var rider: Node3D
+var rider: RiderModel
+var pacer: RiderModel
+var grass: GrassField
+var traffic: Traffic
 var trees: TreeField
-var _wheels: Array[Node3D] = []
+## Seconds for the wind, grass and water (the `world_time` shader global); QC shots freeze it.
+var world_time := 0.0
+var freeze_time := false
 var _cam_pos := Vector3.ZERO
 var _cam_look := Vector3.ZERO
 var _placed := false
 
 
 ## Build the world for a map. Returns false if the map or a plugin is missing.
+func _process(delta: float) -> void:
+	if not freeze_time:
+		world_time = fmod(world_time + delta, 3600.0)
+	RenderingServer.global_shader_parameter_set(&"world_time", world_time)
+
+
 func load_map(id: String) -> bool:
 	var dir := "res://maps/%s" % id
 	var w = JSON.parse_string(FileAccess.get_file_as_string(dir + "/world.json"))
@@ -46,8 +56,11 @@ func load_map(id: String) -> bool:
 	if not _make_terrain(dir):
 		return false
 	_make_roads(dir)
+	_make_water(dir)
+	_make_bridges(dir)
 	_make_buildings(dir)
 	_make_trees(dir)
+	_make_grass()
 	_make_rider()
 	return true
 
@@ -144,6 +157,58 @@ func _make_roads(dir: String) -> void:
 	_add_tiles("Roads", roads, mat, false)
 
 
+## Cars on the map's roads, and people on a city's sidewalks (world.json traffic / crowds), from its graph.
+func add_traffic(graph: RideGraph) -> void:
+	if traffic != null:
+		traffic.queue_free()
+		traffic = null
+	if not world.get("traffic", true) and not world.get("crowds", false):
+		return
+	traffic = Traffic.new()
+	traffic.name = "Traffic"
+	add_child(traffic)
+	traffic.setup(graph, projection, graph.json.get("widths", {}), world.get("traffic", true), world.get("crowds", false))
+
+
+## Bridges under and over the bridged roads (MapTiles.beams, vertex-coloured). Older maps have none.
+func _make_bridges(dir: String) -> void:
+	if not ResourceLoader.exists(dir + "/bridges.res"):
+		return
+	var b: MapTiles = load(dir + "/bridges.res")
+	var mat := StandardMaterial3D.new()
+	mat.vertex_color_use_as_albedo = true
+	mat.vertex_color_is_srgb = true
+	mat.roughness = 0.75
+	mat.metallic = 0.2
+	_add_tiles("Bridges", b, mat, true, 3000.0)
+
+
+## Rivers and ponds (MapTiles.water, water.gdshader). Older maps have none.
+func _make_water(dir: String) -> void:
+	if not ResourceLoader.exists(dir + "/water.res"):
+		return
+	var water: MapTiles = load(dir + "/water.res")
+	if water.meshes.is_empty():
+		return
+	var mat := ShaderMaterial.new()
+	mat.shader = load("res://scenes/world/water.gdshader")
+	for k in 2:
+		var n := FastNoiseLite.new()
+		n.seed = 7 + k
+		n.frequency = 0.03 if k == 0 else 0.05
+		n.fractal_octaves = 3
+		var tex := NoiseTexture2D.new()
+		tex.width = 256
+		tex.height = 256
+		tex.seamless = true
+		tex.as_normal_map = true
+		tex.bump_strength = 6.0
+		tex.generate_mipmaps = true
+		tex.noise = n
+		mat.set_shader_parameter("ripple_a" if k == 0 else "ripple_b", tex)
+	_add_tiles("Water", water, mat, false)
+
+
 func _add_tiles(node_name: String, tiles: MapTiles, mat: Material, shadows: bool, range_end := 0.0) -> void:
 	var holder := Node3D.new()
 	holder.name = node_name
@@ -175,6 +240,25 @@ func _make_buildings(dir: String) -> void:
 	_add_tiles("Roofs", roofs, rm, true, 2500.0)
 
 
+## Grass blades round the rider, where the ground is mostly grass (GrassField).
+func _make_grass() -> void:
+	if terrain == null:
+		return
+	var grass_id: int = world.get("ground", []).find("grass")
+	if grass_id < 0:
+		return
+	var data = terrain.get("data")
+	grass = GrassField.new()
+	grass.name = "Grass"
+	add_child(grass)
+	grass.setup(func(x: float, z: float) -> float:
+		var p := Vector3(x, 0, z)
+		var tid: Vector3 = data.get_texture_id(p)
+		var on_grass := (int(tid.x) == grass_id and tid.z < 0.5) or (int(tid.y) == grass_id and tid.z >= 0.5)
+		# the navigation bit marks roads, water and buildings: no blades (tools/dress_map.py control_map)
+		return data.get_height(p) if on_grass and not data.get_control_navigation(p) else NAN)
+
+
 func _make_trees(dir: String) -> void:
 	if not ResourceLoader.exists(dir + "/trees.res"):
 		return
@@ -187,65 +271,15 @@ func _make_trees(dir: String) -> void:
 	trees.setup(load(dir + "/trees.res"), sp)
 
 
-## A stand-in rider and bike (step 6 brings the MPFB 2 rider): a few primitives.
+## The rider (and the pacer, in other colours, hidden until it's on): RiderModel.
 func _make_rider() -> void:
-	rider = Node3D.new()
+	rider = RiderModel.new()
 	rider.name = "Rider"
 	add_child(rider)
-	var frame_mat := StandardMaterial3D.new()
-	frame_mat.albedo_color = Color(0.75, 0.1, 0.08)
-	frame_mat.metallic = 0.6
-	frame_mat.roughness = 0.35
-	var dark := StandardMaterial3D.new()
-	dark.albedo_color = Color(0.05, 0.05, 0.06)
-	dark.roughness = 0.7
-	var kit := StandardMaterial3D.new()
-	kit.albedo_color = Color(0.1, 0.25, 0.55)
-	kit.roughness = 0.6
-	var skin := StandardMaterial3D.new()
-	skin.albedo_color = Color(0.85, 0.66, 0.52)
-	for z in [-0.52, 0.52]:
-		var wheel := Node3D.new()
-		wheel.position = Vector3(0, WHEEL_R, z)
-		rider.add_child(wheel)
-		var tyre := MeshInstance3D.new()
-		var torus := TorusMesh.new()
-		torus.inner_radius = WHEEL_R - 0.03
-		torus.outer_radius = WHEEL_R
-		torus.rings = 24
-		torus.ring_segments = 8
-		tyre.mesh = torus
-		tyre.material_override = dark
-		tyre.rotation_degrees = Vector3(0, 0, 90)
-		wheel.add_child(tyre)
-		_wheels.append(wheel)
-	_box(rider, Vector3(0.04, 0.04, 0.95), Vector3(0, 0.62, 0.02), frame_mat, Vector3(-14, 0, 0))
-	_box(rider, Vector3(0.04, 0.55, 0.04), Vector3(0, 0.55, 0.18), frame_mat, Vector3(-20, 0, 0))
-	_box(rider, Vector3(0.44, 0.03, 0.03), Vector3(0, 0.98, -0.5), dark)
-	var torso := _box(rider, Vector3(0.34, 0.62, 0.22), Vector3(0, 1.22, -0.05), kit, Vector3(-55, 0, 0))
-	torso.name = "Torso"
-	var head := MeshInstance3D.new()
-	var sphere := SphereMesh.new()
-	sphere.radius = 0.12
-	sphere.height = 0.24
-	head.mesh = sphere
-	head.material_override = skin
-	head.position = Vector3(0, 1.5, -0.32)
-	rider.add_child(head)
-	for x in [-0.12, 0.12]:
-		_box(rider, Vector3(0.11, 0.5, 0.12), Vector3(x, 0.82, 0.1), kit, Vector3(-25, 0, 0))
-
-
-func _box(parent: Node3D, size: Vector3, pos: Vector3, mat: Material, rot := Vector3.ZERO) -> MeshInstance3D:
-	var mi := MeshInstance3D.new()
-	var b := BoxMesh.new()
-	b.size = size
-	mi.mesh = b
-	mi.material_override = mat
-	mi.position = pos
-	mi.rotation_degrees = rot
-	parent.add_child(mi)
-	return mi
+	pacer = RiderModel.new(Color(0.95, 0.55, 0.1), Color(0.15, 0.15, 0.18), Color(0.1, 0.1, 0.1))
+	pacer.name = "Pacer"
+	pacer.visible = false
+	add_child(pacer)
 
 
 ## Where the rider is on the route (metres along it), on the right of the road. Returns the pose.
@@ -265,14 +299,24 @@ func pose_at(route: RideRoute, pos_m: float) -> Transform3D:
 	return Transform3D(basis, p + right * LANE_M)
 
 
+## Place the pacer for this frame (pos_m NAN: hidden).
+func update_pacer(route: RideRoute, pos_m: float, speed_mps: float, cadence_rpm: float, delta: float) -> void:
+	if pacer == null:
+		return
+	pacer.visible = route != null and not is_nan(pos_m)
+	if pacer.visible:
+		var xf := pose_at(route, pos_m)
+		pacer.global_transform = Transform3D(xf.basis, xf.origin + xf.basis.x * 0.6)   # a little right of you, clear of the oncoming lane
+		pacer.pose(delta, speed_mps, cadence_rpm)
+
+
 ## Place the rider and the camera for this frame.
-func update_ride(route: RideRoute, pos_m: float, speed_mps: float, delta: float) -> void:
+func update_ride(route: RideRoute, pos_m: float, speed_mps: float, delta: float, cadence_rpm := 85.0) -> void:
 	if route == null or rider == null:
 		return
 	var xf := pose_at(route, pos_m)
 	rider.global_transform = xf
-	for wh in _wheels:
-		wh.rotate_object_local(Vector3.RIGHT, -speed_mps * delta / WHEEL_R)
+	rider.pose(delta, speed_mps, cadence_rpm if speed_mps > 0.3 else 0.0)
 	var fwd := -xf.basis.z
 	var flat := Vector3(fwd.x, 0, fwd.z).normalized()
 	var want := xf.origin - flat * CAM_BACK + Vector3.UP * CAM_UP
@@ -293,6 +337,10 @@ func update_ride(route: RideRoute, pos_m: float, speed_mps: float, delta: float)
 	camera.look_at(_cam_look, Vector3.UP)
 	if trees != null:
 		trees.follow(_cam_pos)
+	if grass != null:
+		grass.update(_cam_pos)
+	if traffic != null:
+		traffic.step(delta, xf.origin)
 
 
 ## The map's attribution line, for the screen.

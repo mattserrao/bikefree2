@@ -1,0 +1,63 @@
+name: macos-app
+
+# The macOS app, built and ad-hoc signed on Linux, ready to download and open on the M4 Air:
+# Actions → macos-app → the run → Artifacts → bikefree2-macos. Unzip, move bikefree2.app to
+# Applications, then right-click → Open the first time (it isn't notarised).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    env:
+      GODOT_VERSION: 4.7.2-stable
+      TEMPLATES: 4.7.2.stable
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Download Godot ${{ env.GODOT_VERSION }}
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q godot.zip
+          echo "GODOT=$PWD/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+
+      - name: Cache the macOS export template
+        id: templates
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/godot/export_templates/${{ env.TEMPLATES }}
+          key: godot-templates-macos-${{ env.GODOT_VERSION }}
+
+      - name: Download the macOS export template
+        if: steps.templates.outputs.cache-hit != 'true'
+        run: |
+          D=~/.local/share/godot/export_templates/${TEMPLATES}
+          mkdir -p "$D"
+          curl -fsSL -o templates.tpz "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_export_templates.tpz"
+          unzip -p templates.tpz templates/macos.zip > "$D/macos.zip"
+          unzip -p templates.tpz templates/version.txt > "$D/version.txt"
+          rm templates.tpz
+
+      - name: Install the pinned plugins
+        run: tools/install_addons.sh
+
+      - name: Import
+        run: $GODOT --headless --path . --import
+
+      - name: Export the app
+        run: |
+          mkdir -p build
+          $GODOT --headless --path . --export-release macOS build/bikefree2.zip
+          unzip -l build/bikefree2.zip | tail -1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bikefree2-macos
+          path: build/bikefree2.zip
+          retention-days: 30
