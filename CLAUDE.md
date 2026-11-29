@@ -14,4 +14,8 @@
 - **Tests:** `godot --headless --path . --import`, then
   `godot --headless --path . --script res://tests/run_tests.gd`. New test files are `tests/test_*.gd`
   with `test_*(t)` methods using `t.eq()` / `t.ok()`.
+- **Maps:** `tools/build_map.py --map <id>` then `tools/import_map.gd -- <id>` (x86_64 Linux or the Mac;
+  Terrain3D has no Linux arm64 library). `maps/*/build/` is a cache, not committed. Check a map's look
+  and its draw calls with `tools/preview_world.gd` under `xvfb-run` (lavapipe; Metal is what counts).
+- **No bike?** The demo trainer (`src/devices/demo_trainer.gd`) rides for you; tests use it too.
 - **Style:** GDScript with static types where the type is known; tabs; short doc comments (`##`).
