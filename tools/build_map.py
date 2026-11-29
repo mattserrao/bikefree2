@@ -178,6 +178,10 @@ def naip(lats, lons, cache_key):
 
 
 # ------------------------------------------------------------------ the ground under the roads
+GRASS_CLEAR_M = 1.2     # no grass blades nearer a road's edge (shoulder included) than this
+JUNCTION_FILL_M = 8.0   # the ground stays whole this far past a junction's widest road edge
+
+
 def level_roads(hm, roads, x0, z0, sp):
     """Level the ground to each road's ride height (bridges excepted), blended back over FALLOFF_M."""
     H, W = hm.shape
@@ -211,8 +215,25 @@ def level_roads(hm, roads, x0, z0, sp):
     t = t * t * (3 - 2 * t)
     out = hm.copy()
     out[near] = (road_h[near] - SINK_M) * (1 - t) + hm[near] * t
-    holes = (best < -(HOLE_INSET_M + sp)).astype(np.uint8)
-    return out, holes, best, int(near.sum())
+    holes = best < -(HOLE_INSET_M + sp)
+    # no holes round junctions: the trimmed road ends and the junction disc leave wedges the ground fills
+    ends = {}
+    for r in roads:
+        for p in (r['pts'][0], r['pts'][-1]):
+            k = (round(p[0] * 2), round(p[2] * 2))
+            ends.setdefault(k, [p, 0, 0.0])
+            ends[k][1] += 1
+            ends[k][2] = max(ends[k][2], r['width'] / 2 + SHOULDER_M)
+    for (p, n, hw) in ends.values():
+        if n < 2: continue
+        rad = hw + JUNCTION_FILL_M
+        ci, cj = (p[0] - x0) / sp, (p[2] - z0) / sp
+        i0, i1 = max(0, int(ci - rad / sp)), min(W, int(ci + rad / sp) + 2)
+        j0, j1 = max(0, int(cj - rad / sp)), min(H, int(cj + rad / sp) + 2)
+        if i0 >= i1 or j0 >= j1: continue
+        gi, gj = np.meshgrid(np.arange(i0, i1), np.arange(j0, j1))
+        holes[j0:j1, i0:i1] &= np.hypot((gi - ci) * sp, (gj - cj) * sp) > rad
+    return out, holes.astype(np.uint8), best, int(near.sum())
 
 
 # ------------------------------------------------------------------ main
@@ -239,6 +260,7 @@ def main():
     print(f'  heights {hm.min():.1f}–{hm.max():.1f} m ({time.time() - t:.1f} s)')
     bdir = os.path.join(mdir, 'build')
     os.makedirs(bdir, exist_ok=True)
+    open(os.path.join(bdir, '.gdignore'), 'w').close()   # a cache: Godot shouldn't import it
     t = time.time()
     rgb = naip(lats, lons, args.map)
     Image.fromarray(rgb).save(os.path.join(bdir, 'naip.jpg'), quality=92)
@@ -267,18 +289,24 @@ def main():
     names = {10: 'trees', 20: 'shrub', 30: 'grass', 40: 'crops', 50: 'built-up', 60: 'bare', 80: 'water', 90: 'wetland'}
     share = ', '.join(f'{names.get(int(c), c)} {100 * n_ / classes.size:.0f} %' for c, n_ in zip(*np.unique(classes, return_counts=True)) if n_ / classes.size >= 0.005)
     print(f'  land cover (ESA WorldCover 10 m): {share} ({time.time() - t:.1f} s)')
+    t = time.time()
+    flat, water, wet = dress_map.water_bodies(classes, flat, road_dist, x0, z0, sp)
+    flat.astype('<f4').tofile(os.path.join(bdir, 'height.f32'))
+    print(f'  water: {len(water)} bodies, {int(wet.sum() * sp * sp / 1e4)} ha, {sum(len(b["quads"]) for b in water)} quads ({time.time() - t:.1f} s)')
     weights = dress_map.ground_weights(classes, rgb, road_dist, 6.0, sp)
-    dress_map.control_map(weights, holes).astype('<u4').tofile(os.path.join(bdir, 'control.u32'))
     Image.fromarray((dress_map.colour_map(rgb, weights, road_dist) * 255 + 0.5).astype(np.uint8)).save(os.path.join(bdir, 'color.png'))
     t = time.time()
     blds, bmask = dress_map.buildings(frame, x0, z0, x1, z1, flat, sp, args.map)
-    print(f'  buildings (OpenStreetMap): {len(blds)}, {sum(b["roof"] == "gable" for b in blds)} with gable roofs ({time.time() - t:.1f} s)')
+    print(f'  buildings (OpenStreetMap): {len(blds)}, {sum(b["roof"] == "gable" for b in blds)} gable, {sum(b["roof"] in ("hip", "pyramid") for b in blds)} hipped roofs ({time.time() - t:.1f} s)')
+    # no grass blades (the control map's navigation bit) on the roads and their shoulders, in water, in buildings
+    no_grass = (road_dist < GRASS_CLEAR_M) | wet | bmask
+    dress_map.control_map(weights, holes, no_grass).astype('<u4').tofile(os.path.join(bdir, 'control.u32'))
     t = time.time()
     trees = dress_map.place_trees(classes, rgb, flat, road_dist, bmask, x0, z0, sp)
     trees.astype('<f4').tofile(os.path.join(bdir, 'trees.f32'))
     counts = np.bincount(trees[:, 5].astype(int), minlength=len(dress_map.SPECIES))
     print(f'  trees: {len(trees)} (' + ', '.join(f'{n_} {dress_map.SPECIES[k]}' for k, n_ in enumerate(counts)) + f') ({time.time() - t:.1f} s)')
-    area.update(buildings=blds, species=dress_map.SPECIES, ground=dress_map.GROUND,
+    area.update(water=water, buildings=blds, species=dress_map.SPECIES, ground=dress_map.GROUND,
                 attribution=area['attribution'] + '; land cover: ESA WorldCover 2021 (CC BY 4.0)')
     json.dump(area, open(os.path.join(bdir, 'area.json'), 'w'))
     print(f'  {len(roads)} roads, {km:.1f} km → maps/{args.map}/build/')

@@ -9,6 +9,7 @@ extends SceneTree
 ##   roads.res    MapTiles: the roads (Godot Road Generator's segments, junction discs), per 512 m tile
 ##   walls.res, roofs.res   MapTiles: the buildings, per 256 m tile
 ##   trees.res    MapTrees: every tree, binned 64 m, ready for MultiMesh buffers
+##   water.res    MapTiles: the water surfaces (flat quads at each body's level), per 512 m tile
 ##   world.json   what the world needs at run time
 ## Terrain3D has no Linux arm64 library: run this on x86_64 Linux or on the Mac's own Godot.
 
@@ -113,6 +114,9 @@ func _run() -> void:
 		var res: MapTiles = b[part]
 		ResourceSaver.save(res, "%s/%s.res" % [dir, part], ResourceSaver.FLAG_COMPRESS)
 	print("Buildings: %d → %d wall meshes, %d roof meshes, %d triangles (%d ms)" % [area.buildings.size(), b.walls.meshes.size(), b.roofs.meshes.size(), b.walls.triangles + b.roofs.triangles, Time.get_ticks_msec() - t0])
+	var water := MapTiles.water(area.get("water", []))
+	ResourceSaver.save(water, dir + "/water.res", ResourceSaver.FLAG_COMPRESS)
+	print("Water: %d bodies → %d meshes, %d triangles" % [area.get("water", []).size(), water.meshes.size(), water.triangles])
 	t0 = Time.get_ticks_msec()
 	terrain.queue_free()
 	var roads: MapTiles = await _build_roads(area.roads)

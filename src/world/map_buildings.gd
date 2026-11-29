@@ -1,7 +1,8 @@
 class_name MapBuildings
 extends RefCounted
 ## Buildings from OpenStreetMap footprints (tools/dress_map.py): walls on the footprint down into the
-## ground, gabled roofs on houses (their oriented box, 0.4 m eaves), flat roofs elsewhere. Built at import
+## ground, pitched roofs on houses (their oriented box, 0.4 m eaves: gable, hip, or pyramid where the
+## box is square; OSM's roof:shape when tagged), flat roofs elsewhere. Built at import
 ## into two MapTiles (walls, roofs) of TILE_M tiles. The wall shader draws siding or brick and the windows
 ## from the UVs: UV = metres along the wall and up from the base; UV2 = (wall length, window band top,
 ## 0 = no windows); COLOR = siding tint (alpha 0: brick).
@@ -121,6 +122,8 @@ static func _building(b: Dictionary, wall: SurfaceTool, roof: SurfaceTool) -> vo
 				roof.set_normal(nrm)
 				roof.set_uv(Vector2(c[2], c[3]) / 2.0)
 				roof.add_vertex(Vector3(c[0].x, c[1], c[0].y))
+	elif b.roof == "hip" or b.roof == "pyramid":
+		_hip_roof(pts, top, b.ridge, rcol, roof)
 	else:
 		var tri := Geometry2D.triangulate_polygon(pts)
 		for k in tri:
@@ -128,3 +131,35 @@ static func _building(b: Dictionary, wall: SurfaceTool, roof: SurfaceTool) -> vo
 			roof.set_normal(Vector3.UP)
 			roof.set_uv(pts[k] / 2.0)
 			roof.add_vertex(Vector3(pts[k].x, top + 0.05, pts[k].y))
+
+
+## A hipped roof on a box footprint: the ridge runs along the long side, shortened by the width at each
+## end (a pyramid when the box is square), four slopes down to eaves EAVE beyond the walls.
+static func _hip_roof(pts: PackedVector2Array, top: float, rise: float, col: Color, roof: SurfaceTool) -> void:
+	var a := (pts[1] - pts[0]).normalized()
+	var length := pts[0].distance_to(pts[1])
+	var hw := pts[1].distance_to(pts[2]) / 2.0
+	var c := (pts[0] + pts[2]) / 2.0
+	var half_ridge := maxf(0.0, length / 2.0 - hw)
+	var drop := EAVE * rise / hw
+	var ridge_y := top + rise
+	var r0 := Vector3(c.x - a.x * half_ridge, ridge_y, c.y - a.y * half_ridge)
+	var r1 := Vector3(c.x + a.x * half_ridge, ridge_y, c.y + a.y * half_ridge)
+	var e: Array[Vector3] = []
+	for p in pts:
+		var out := (p - c)
+		var grow := out + (a * signf(out.dot(a)) + Vector2(-a.y, a.x) * signf(out.dot(Vector2(-a.y, a.x)))) * EAVE
+		e.append(Vector3(c.x + grow.x, top - drop, c.y + grow.y))
+	var tris := [[e[0], e[1], r1], [e[0], r1, r0], [e[1], e[2], r1], [e[2], e[3], r0], [e[2], r0, r1], [e[3], e[0], r0]]
+	for t in tris:
+		var n: Vector3 = (t[1] - t[0]).cross(t[2] - t[0])
+		if n.length_squared() < 1e-8:
+			continue
+		n = n.normalized()
+		if n.y < 0.0:
+			n = -n
+		for v in t:
+			roof.set_color(col)
+			roof.set_normal(n)
+			roof.set_uv(Vector2(v.x + v.z, v.y * 1.6) / 2.0)
+			roof.add_vertex(v)

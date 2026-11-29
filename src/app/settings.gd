@@ -21,6 +21,7 @@ const DEFAULTS := {
 	trainer_address = "",    # the last trainer, connected again at start
 	hr_address = "",
 	ride_address = "",
+	map_id = "cny-howlett",  # the map to ride (MapRegistry)
 }
 
 ## [min, max, whole number]: a stored value that isn't a finite number falls back to its default,

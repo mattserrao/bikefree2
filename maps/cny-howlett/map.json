@@ -6,5 +6,6 @@
   "preset": "cny-howlett-hill",
   "marginM": 1000,
   "spacingM": 2,
-  "regionSize": 1024
+  "regionSize": 1024,
+  "region": "Camillus"
 }

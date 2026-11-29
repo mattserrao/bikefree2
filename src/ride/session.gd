@@ -38,10 +38,14 @@ var ride_bars
 var hr_strap
 var settings: Dictionary
 var recorder := Recorder.new()
+## The pacer on routes (off at 0 W): a rider holding its power on the same road, from the route's start.
+var pacer := Pacer.new()
 ## The session's clocks, swappable for tests: monotonic ms, and wall ms (unix) for the samples.
 var now_ms := func() -> float: return Time.get_ticks_usec() / 1000.0
 var wall_ms := func() -> float: return Time.get_unix_time_from_system() * 1000.0
 var log_fn := func(_who: String, _text: String, _level: String) -> void: pass
+## Steering at junctions (an endless ride): called with -1 (left) or 1 (right) for the D-pad's sides.
+var on_turn := Callable()
 
 var mode := "free"          ## free | route | workout
 var route: RideRoute
@@ -245,6 +249,18 @@ func route_pos() -> float:
 	return route.wrap_dist(at)
 
 
+## The pacer's lead in metres (behind: negative), or NAN when it's off or there's no route.
+func pacer_gap() -> float:
+	if not pacer.is_on() or route == null or mode != "route":
+		return NAN
+	return pacer.dist - route_ridden()
+
+
+## Where the pacer is on the route (wraps on loops).
+func pacer_pos() -> float:
+	return route.wrap_dist(pacer.dist + route_start) if route != null else 0.0
+
+
 ## Distance left in this lap (or to the finish).
 func route_lap_to_go() -> float:
 	if route == null:
@@ -422,6 +438,7 @@ func set_route(r: RideRoute, start_m := 0.0, finish_m := -1.0, goal_m := -1.0) -
 	mode = "route"
 	route = r
 	route_offset = distance_m
+	pacer.reset(0.0)
 	route_done = false
 	_last_lap = 1
 	_last_sent = null
@@ -486,6 +503,8 @@ func _on_press(button: String) -> void:
 		toggle()
 	elif button == "Y":
 		lap()
+	elif button in ["navLeft", "navRight"] and mode == "route" and on_turn.is_valid():
+		on_turn.call(-1 if button == "navLeft" else 1)
 	elif button == "navRight" and mode == "workout":
 		skip_segment()
 
@@ -567,6 +586,9 @@ func tick() -> void:
 		if mode == "workout" and not workout.is_empty() and not workout_done:
 			workout_t += dt
 
+	if running and mode == "route" and route != null and pacer.is_on() and not route_done:
+		pacer.step(dt, func(d: float) -> float: return route.at(route_start + d).grade, p,
+			func(d: float) -> Dictionary: return route.carry_at(route_start + d))
 	_update_route()
 	_update_workout(wall)
 	_record(wall - _lag_ms, 0.0 if not cz.is_empty() else grade)

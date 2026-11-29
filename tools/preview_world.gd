@@ -1,7 +1,9 @@
 extends SceneTree
 ## Render frames of a map's ride to PNG, for checking the world without the Mac:
 ##
-##   xvfb-run -s "-screen 0 1440x900x24" godot --path . --script res://tools/preview_world.gd -- <map> <metres> [<metres> …] [--out dir]
+##   xvfb-run -s "-screen 0 1440x900x24" godot --path . --script res://tools/preview_world.gd -- <map> <metres> [<metres> …] [--top [m]] [--out dir]
+##
+## --top looks straight down on the rider from m metres up (default 1200).
 ##
 ## Writes <out>/<map>-<metres>.png (default out: user://previews) and prints draw calls,
 ## triangles and the frame time of each view (on a software renderer the time means nothing).
@@ -16,9 +18,13 @@ func _run() -> void:
 	var out := "user://previews"
 	var spots: Array[float] = []
 	var top := args.has("--top")
+	var top_m := 1200.0
 	var i := 1
 	while i < args.size():
 		if args[i] == "--top":
+			if i + 1 < args.size() and args[i + 1].is_valid_float() and args[i + 1].to_float() >= 20.0 and args.find("--top") == i:
+				top_m = args[i + 1].to_float()
+				i += 1
 			i += 1
 			continue
 		if args[i] == "--out":
@@ -35,14 +41,15 @@ func _run() -> void:
 	if not w.load_map(map_id):
 		quit(1)
 		return
-	var g := RideGraph.load_file("res://maps/source/cny.graph.json")
+	var g := RideGraph.load_file(MapRegistry.entry(map_id).graph)
 	var route := g.preset_route(w.world.preset)
 	for s in spots:
 		w._placed = false
 		for f in 40:
-			w.update_ride(route, s, 8.0, 1.0 / 60.0)
+			w.update_ride(route, s, 8.0, 1.0 / 60.0, 88.0)
+			w.update_pacer(route, s + 7.0, 8.0, 86.0, 1.0 / 60.0)
 			if top:   # straight down from 1.2 km over the rider
-				w.camera.global_position = w.rider.global_position + Vector3(0, 1200, 0)
+				w.camera.global_position = w.rider.global_position + Vector3(0, top_m, 0)
 				w.camera.look_at(w.rider.global_position, Vector3.FORWARD)
 			await process_frame
 		var img := root.get_viewport().get_texture().get_image()

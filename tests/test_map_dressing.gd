@@ -47,3 +47,17 @@ func test_gable_house_and_flat_roof(t) -> void:
 	var aabb: AABB = roofs.meshes[0].get_aabb()
 	t.near(aabb.end.y, 100.0 + 6.0 + 2.5, 1e-3, "the ridge")
 	t.near(walls.meshes[0].get_aabb().position.y, 99.0 - MapBuildings.SINK, 1e-3, "walls run into the ground")
+
+
+func test_hip_and_pyramid_roofs(t) -> void:
+	var hip := {kind = "house", base = 0.0, wall = 5.0, roof = "hip", colour = 0, brick = false,
+		obb = [0.0, 0.0, 14.0, 8.0, 0.3], ridge = 2.0}
+	var pyr := {kind = "house", base = 0.0, wall = 5.0, roof = "pyramid", colour = 0, brick = false,
+		obb = [40.0, 0.0, 8.0, 8.0, 0.0], ridge = 2.0}
+	var b := MapBuildings.build([hip, pyr])
+	var roofs: MapTiles = b.roofs
+	# hip: 2 trapezoids (2 triangles each) + 2 ends; pyramid: the ridge is a point, 4 faces
+	t.eq(roofs.triangles, 6 + 4)
+	t.near(roofs.meshes[0].get_aabb().end.y, 7.0, 1e-3, "the ridge")
+	var walls: MapTiles = b.walls
+	t.eq(walls.triangles, 8 + 8, "no gable ends")

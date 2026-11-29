@@ -121,8 +121,9 @@ def ground_weights(classes, rgb, road_dist, blend_m, sp):
     return np.stack([blur(x, blend_m / sp) for x in w])
 
 
-def control_map(weights, holes):
-    """Terrain3D's control map as uint32: base id << 27, overlay id << 22, blend << 14, hole << 2."""
+def control_map(weights, holes, no_grass=None):
+    """Terrain3D's control map as uint32: base id << 27, overlay id << 22, blend << 14, hole << 2, and
+    navigation << 1, which bikefree2 uses for 'no grass blades here' (it has no navigation mesh)."""
     order = np.argsort(-weights, axis=0)
     base, over = order[0], order[1]
     wb = np.take_along_axis(weights, base[None], 0)[0]
@@ -130,6 +131,8 @@ def control_map(weights, holes):
     blend = np.clip(np.round(255 * wo / np.maximum(1e-6, wb + wo)), 0, 255).astype(np.uint32)
     ctl = (base.astype(np.uint32) << 27) | (over.astype(np.uint32) << 22) | (blend << 14)
     ctl |= (holes.astype(np.uint32) & 1) << 2
+    if no_grass is not None:
+        ctl |= (no_grass.astype(np.uint32) & 1) << 1
     return ctl
 
 
@@ -137,6 +140,11 @@ def colour_map(rgb, weights, road_dist):
     """NAIP lifted by 1/DETAIL_MEAN; under forest, shaded toward the forest floor; along the roads, verge
     (the imagery's own road rarely sits exactly under the drawn one, and its kerbs read as grey)."""
     c = rgb.astype(np.float32) / 255.0 / DETAIL_MEAN
+    # NAIP's shadows and some lawns come out violet: take the violet (red and blue both over green) out
+    violet = np.clip(np.minimum(c[..., 0], c[..., 2]) - c[..., 1], 0, None)
+    c[..., 0] -= violet
+    c[..., 2] -= violet * 1.2
+    c[..., 1] += violet * 0.3
     pv = weights[GROUND.index('paved')][..., None]
     c = c * (1 - pv) + c * DETAIL_MEAN * 0.85 * pv     # pavement reads bright from the air: not lifted, a touch darker
     f = weights[GROUND.index('forest')][..., None]
@@ -212,6 +220,11 @@ def osm_tiles(frame, x0, z0, x1, z1, key, dlon=0.01, dlat=0.008):
     return files
 
 
+ROOF_SHAPES = {'gabled': 'gable', 'hipped': 'hip', 'half-hipped': 'hip', 'pyramidal': 'pyramid', 'flat': 'flat',
+               'skillion': 'flat', 'gambrel': 'gable', 'mansard': 'hip', 'saltbox': 'gable', 'side_hipped': 'hip'}
+HIP_SHARE = 0.2
+
+
 def obb(pts):
     """The minimum-area oriented box of a polygon: (cx, cz, length, width, angle of the long side), fill ratio."""
     p = np.asarray(pts)
@@ -281,14 +294,21 @@ def buildings(frame, x0, z0, x1, z1, hm, sp, key, seed=2):
             wall = (levels or (2 if (area > 110 and rnd.random() < 0.6) else 1)) * 2.8 + 0.4
         else:
             wall = height or (levels or (1 if area > 1500 else 2)) * 3.8
-        gable = house and fill > 0.72 and box[3] > 4.0
+        # the roof: OSM's roof:shape when tagged, else a pitched roof on a box-shaped house (a fifth hipped)
+        shape = ROOF_SHAPES.get(t.get('roof:shape', ''), None)
+        boxy = fill > 0.72 and box[3] > 4.0
+        if shape is None or (shape != 'flat' and not boxy):
+            shape = ('hip' if rnd.random() < HIP_SHARE else 'gable') if (house and boxy) else 'flat'
+        if shape == 'hip' and box[2] < box[3] * 1.15:
+            shape = 'pyramid'
+        gable = shape != 'flat'
         b = dict(id=wid, kind='house' if house else ('shed' if small else 'other'),
-                 base=round(base, 2), wall=round(wall, 2), roof='gable' if gable else 'flat',
+                 base=round(base, 2), wall=round(wall, 2), roof=shape,
                  colour=rnd.randrange(8), brick=(not house and not small) or (house and rnd.random() < 0.12))
         if gable:
             cx, cz, L, Wd, ang = box
             b.update(obb=[round(cx, 2), round(cz, 2), round(L, 2), round(Wd, 2), round(ang, 4)],
-                     ridge=round(Wd / 2 * math.tan(math.radians(rnd.uniform(26, 36))), 2))
+                     ridge=round(Wd / 2 * math.tan(math.radians(rnd.uniform(26, 36) if shape == 'gable' else rnd.uniform(22, 30))), 2))
         else:
             b['pts'] = [[round(x, 2), round(z, 2)] for x, z in pts]
         out.append(b)
@@ -303,3 +323,63 @@ def buildings(frame, x0, z0, x1, z1, hm, sp, key, seed=2):
         inside = (np.abs(u) < L / 2 + 1.5) & (np.abs(v) < Wd / 2 + 1.5)
         mask[gj[inside], gi[inside]] = True
     return out, mask
+
+
+# ------------------------------------------------------------------ water
+WATER_MIN_M2 = 1500.0     # a water body smaller than this stays ground
+WATER_CELL_M = 4.0        # the water surface's mesh cells
+
+
+def water_bodies(classes, hm, road_dist, x0, z0, sp):
+    """WorldCover water (80) as level surfaces: each body's level is its DEM surface (3DEP flattens water),
+    the ground under it is carved down (deeper away from the shore, not under roads) so the terrain doesn't
+    poke through. Returns (carved heights, [{level, quads: [[x0, z0, x1, z1], ...]}], water mask).
+    The quads are row runs of WATER_CELL_M cells, merged down the rows, over the body grown into higher ground."""
+    from scipy import ndimage
+    wet = ndimage.binary_opening(classes == 80, iterations=1)
+    labels, n = ndimage.label(wet)
+    out = hm.copy()
+    bodies, mask = [], np.zeros(hm.shape, bool)
+    f = max(1, int(round(WATER_CELL_M / sp)))
+    for k, sl in enumerate(ndimage.find_objects(labels), start=1):
+        if sl is None:
+            continue
+        # a margin around the body's box for the grown edge
+        j0, j1 = max(0, sl[0].start - 2 * f), min(hm.shape[0], sl[0].stop + 2 * f)
+        i0, i1 = max(0, sl[1].start - 2 * f), min(hm.shape[1], sl[1].stop + 2 * f)
+        body = labels[j0:j1, i0:i1] == k
+        if body.sum() * sp * sp < WATER_MIN_M2:
+            continue
+        level = float(np.percentile(hm[j0:j1, i0:i1][body], 25))
+        depth = np.clip(0.4 + ndimage.distance_transform_edt(body) * sp * 0.15, 0.4, 3.0)
+        carve = body & (road_dist[j0:j1, i0:i1] > 2.0)
+        win = out[j0:j1, i0:i1]
+        win[carve] = np.minimum(win[carve], level - depth[carve])
+        mask[j0:j1, i0:i1] |= body
+        # the surface: the body grown a cell into ground that stands above it (so the shore hides the
+        # cells' steps; never over a road or lower ground), on WATER_CELL_M cells, as merged row runs
+        above = (out[j0:j1, i0:i1] >= level + 0.05) & (road_dist[j0:j1, i0:i1] > 1.5)
+        grown = body | (ndimage.binary_dilation(body, iterations=f) & above)
+        hh, ww = grown.shape[0] // f, grown.shape[1] // f
+        coarse = grown[:hh * f, :ww * f].reshape(hh, f, ww, f).mean(axis=(1, 3)) >= 0.5
+        quads, open_runs = [], {}
+        for r in range(hh + 1):
+            row = coarse[r] if r < hh else np.zeros(ww, bool)
+            runs, c = set(), 0
+            while c < ww:
+                if row[c]:
+                    s = c
+                    while c < ww and row[c]: c += 1
+                    runs.add((s, c))
+                c += 1
+            for run in list(open_runs):
+                if run not in runs:
+                    quads.append((run, open_runs.pop(run), r))
+            for run in runs:
+                open_runs.setdefault(run, r)
+        cell = f * sp
+        bx, bz = x0 + i0 * sp, z0 + j0 * sp
+        bodies.append(dict(level=round(level, 2), quads=[[round(bx + a * cell, 1), round(bz + r0 * cell, 1),
+                                                          round(bx + b * cell, 1), round(bz + r1 * cell, 1)]
+                                                         for (a, b), r0, r1 in quads]))
+    return out, bodies, mask
